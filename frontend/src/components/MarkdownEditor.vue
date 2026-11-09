@@ -13,7 +13,7 @@ import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { Bottom, ChatLineSquare, CopyDocument, Delete, Document, Top } from "@element-plus/icons-vue";
 import { EditorView } from "@codemirror/view";
 import ContextMenu from "./ContextMenu.vue";
-import { customSlashItems } from "../utils/editor-extensions.js";
+import { ALERT_TYPE_PATTERN, COLLAPSE_MARKER, customSlashItems } from "../utils/editor-extensions.js";
 import { countTaskItems } from "../utils/markdown-headings.js";
 import { isLinkCardUrl, linkCardInfo } from "../utils/link-card.js";
 import { listFoldPlugin } from "../utils/list-fold.js";
@@ -46,6 +46,7 @@ const undoIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
 const redoIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16a8 8 0 0 1 7.6-5.5c1.95 0 3.72.72 5.11 1.88L13 16h9V7l-3.6 3.6z"/></svg>`;
 const clearFormatIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M5 4h14v2.5h-5.6V17h-2.8V6.5H5V4Z"/><path fill="currentColor" d="M3.7 3.3 2.3 4.7l16 16 1.4-1.4-16-16Z"/></svg>`;
 const codeBlockIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M9.4 16.6 4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4Zm5.2 0 4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4Z"/></svg>`;
+const mathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M18 4H6v2l6.5 6L6 18v2h12v-3h-7l5-5-5-5h7V4Z"/></svg>`;
 
 const rootEl = ref(null);
 const titleHost = ref(null);
@@ -145,6 +146,33 @@ const linkCardPlugin = $prose(
 		}),
 );
 
+// 高亮块与折叠块以引用块首个段落开头的标记区分，编辑态仅叠加装饰，不产生额外节点。
+const cardMarkerPlugin = $prose(
+	() =>
+		new Plugin({
+			props: {
+				decorations(state) {
+					const decorations = [];
+					state.doc.descendants((node, pos) => {
+						if (node.type.name !== "blockquote") return;
+						const first = node.firstChild;
+						if (!first || first.type.name !== "paragraph") return;
+						const text = first.textContent.trim();
+						const alert = ALERT_TYPE_PATTERN.exec(text);
+						if (alert) {
+							decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: `md-alert md-alert-${alert[1].toLowerCase()}` }));
+							return;
+						}
+						if (text.toUpperCase().startsWith(COLLAPSE_MARKER)) {
+							decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "md-collapse-edit" }));
+						}
+					});
+					return decorations.length ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
+				},
+			},
+		}),
+);
+
 const todoStats = computed(() => countTaskItems(props.modelValue));
 
 function sanitizeLabel(name) {
@@ -166,6 +194,32 @@ function insertPlantUml(ctx) {
 	const { from } = view.state.selection;
 	const tr = view.state.tr.insertText("@startuml\n\n@enduml", from);
 	tr.setSelection(TextSelection.create(tr.doc, from + "@startuml\n".length));
+	view.dispatch(tr.scrollIntoView());
+	view.focus();
+}
+
+function insertMarkerBlock(ctx, marker, cursorBelow = false) {
+	const commands = ctx.get(commandsCtx);
+	commands.call(clearTextInCurrentBlockCommand.key);
+	commands.call(wrapInBlockTypeCommand.key, { nodeType: blockquoteSchema.type(ctx) });
+	const view = ctx.get(editorViewCtx);
+	const { $from } = view.state.selection;
+	let paragraphStart = null;
+	for (let depth = $from.depth; depth > 0; depth -= 1) {
+		if ($from.node(depth).type.name === "paragraph") {
+			paragraphStart = $from.start(depth);
+			break;
+		}
+	}
+	if (paragraphStart == null) return;
+	let tr = view.state.tr.insertText(marker, paragraphStart);
+	let cursor = paragraphStart + marker.length;
+	// 标记独占一段时在末尾拆分出新段落，光标落到标记下方的正文行。
+	if (cursorBelow) {
+		tr = tr.split(cursor);
+		cursor += 2;
+	}
+	tr.setSelection(TextSelection.near(tr.doc.resolve(cursor)));
 	view.dispatch(tr.scrollIntoView());
 	view.focus();
 }
@@ -194,6 +248,8 @@ const slashActions = {
 		emit("request-attachment");
 	},
 	plantuml: (ctx) => insertPlantUml(ctx),
+	alert: (ctx) => insertMarkerBlock(ctx, "[!NOTE] ", true),
+	collapse: (ctx) => insertMarkerBlock(ctx, COLLAPSE_MARKER + " "),
 };
 
 function blockEditConfig() {
@@ -222,6 +278,7 @@ function blockEditConfig() {
 			// 代码块并入首组图标网格，与语雀的常用块排布保持一致。
 			codeBlock: null,
 			table: { label: "表格" },
+			// 公式入口改由自定义图标网格项提供，避免进入「基础」卡片区导致 7×2 网格失效。
 			math: null,
 		},
 		buildMenu: (builder) => {
@@ -232,6 +289,16 @@ function blockEditConfig() {
 					const commands = ctx.get(commandsCtx);
 					commands.call(clearTextInCurrentBlockCommand.key);
 					commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx) });
+				},
+			});
+			// 公式并入图标网格第二行末位，LaTeX 代码块会被 Crepe 序列化为 $$…$$ 公式。
+			builder.getGroup("list").addItem("math", {
+				label: "公式 /gs",
+				icon: mathIcon,
+				onRun: (ctx) => {
+					const commands = ctx.get(commandsCtx);
+					commands.call(clearTextInCurrentBlockCommand.key);
+					commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx), attrs: { language: "LaTeX" } });
 				},
 			});
 			customSlashItems.forEach((item) => {
@@ -614,7 +681,7 @@ onMounted(async () => {
 			[CrepeFeature.LinkTooltip]: true,
 			[CrepeFeature.Cursor]: true,
 			[CrepeFeature.BlockEdit]: true,
-			[CrepeFeature.Latex]: false,
+			[CrepeFeature.Latex]: true,
 			[CrepeFeature.AI]: false,
 		},
 		featureConfigs,
@@ -630,6 +697,7 @@ onMounted(async () => {
 	crepe.editor.use(pasteCleanPlugin);
 	crepe.editor.use(listFoldPlugin);
 	crepe.editor.use(linkCardPlugin);
+	crepe.editor.use(cardMarkerPlugin);
 	await crepe.create();
 	if (disposed) {
 		crepe.destroy();

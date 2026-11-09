@@ -15,5 +15,5 @@ const normalized = computed(() => normalizePreviewMarkdown(props.modelValue));
 </script>
 
 <template>
-	<MdPreview :theme="theme" :editor-id="editorId" :model-value="normalized" :sanitize="sanitizeMarkdown" @on-html-changed="refreshPlantUml" code-theme="github" preview-theme="github" no-mermaid no-katex no-echarts />
+	<MdPreview :theme="theme" :editor-id="editorId" :model-value="normalized" :sanitize="sanitizeMarkdown" @on-html-changed="refreshPlantUml" code-theme="github" preview-theme="github" no-mermaid no-echarts />
 </template>
