@@ -3,10 +3,9 @@ import { ref, onMounted, onBeforeUnmount } from "vue";
 import { Lock, Moon, Sunny } from "@element-plus/icons-vue";
 import { isDark, editorTheme, toggleTheme } from "../stores/theme.js";
 import logoUrl from "../assets/logo.js";
-import { MdPreview } from "md-editor-v3";
-import { sanitizeMarkdown as sanitize } from "../utils/sanitize.js";
 import { api } from "../api/client.js";
 import { submitFormOnEnter } from "../utils/form-submit.js";
+import MarkdownPreview from "../components/MarkdownPreview.vue";
 
 const props = defineProps({ token: { type: String, required: true } });
 const appBase = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -81,7 +80,10 @@ onBeforeUnmount(() => {
 				<el-button text :icon="isDark ? Sunny : Moon" @click="toggleTheme" :aria-label="isDark ? '切换浅色模式' : '切换深色模式'" />
 			</header>
 			<template v-if="!loading">
-				<template v-if="note"><h1 class="shared-note-title">{{ note.path.split('/').at(-1).replace(/\.md$/i, '') }}</h1> <MdPreview :theme="editorTheme" editor-id="shared-note" :model-value="content" :sanitize="sanitize" code-theme="github" preview-theme="github" no-mermaid no-katex no-echarts /></template>
+				<template v-if="note">
+					<h1 class="shared-note-title">{{ note.path.split('/').at(-1).replace(/\.md$/i, '') }}</h1>
+					<MarkdownPreview :theme="editorTheme" editor-id="shared-note" :model-value="content" />
+				</template>
 				<section v-else-if="needsPassword" class="share-login" aria-label="分享密码验证">
 					<el-icon class="share-lock"><Lock /></el-icon>
 					<h2>这是一份私密分享</h2>

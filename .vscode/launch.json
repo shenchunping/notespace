@@ -1,0 +1,58 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "dev: 全栈一键（npm run dev）",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "npm",
+      "runtimeVersion": "22",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"],
+      "serverReadyAction": {
+        "pattern": "Local:\\s+(https?://\\S+)",
+        "uriFormat": "%s",
+        "action": "openExternally"
+      }
+    },
+    {
+      "name": "dev: 后端 Node 调试",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/backend/server.mjs",
+      "runtimeVersion": "22",
+      "cwd": "${workspaceFolder}",
+      "env": { "PORT": "3210" },
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"]
+    },
+    {
+      "name": "dev: 前端 Vite 服务",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/vite/bin/vite.js",
+      "runtimeVersion": "22",
+      "args": ["--config", "frontend/vite.config.js"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "dev: 前端 Chrome 调试",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:5173",
+      "webRoot": "${workspaceFolder}/frontend",
+      "sourceMaps": true
+    }
+  ],
+  "compounds": [
+    {
+      "name": "dev: 前后端联调",
+      "configurations": ["dev: 前端 Vite 服务", "dev: 后端 Node 调试", "dev: 前端 Chrome 调试"],
+      "stopAll": true
+    }
+  ]
+}

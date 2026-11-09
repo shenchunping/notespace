@@ -91,12 +91,12 @@ const clientContent = (value) => typeof value === "string" && basePath
 const storedContent = (value) => typeof value === "string" && basePath
   ? value.replaceAll(basePath + "/api/attachments/", "/api/attachments/")
   : value;
-async function file(res, target, type = "application/octet-stream", download) {
+async function file(res, target, type = "application/octet-stream", download, cache) {
   const data = await fs.readFile(target);
   res.writeHead(200, {
     "Content-Type": type,
     "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "no-store",
+    "Cache-Control": cache || "no-store",
     ...(download
       ? {
           "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(download)}`,
@@ -544,9 +544,12 @@ async function handle(req, res, publicOnly = false) {
     return json(res, 200, { ok: true });
   }
   const relative = decodeURIComponent(route).replace(/^\/+/, ""),
-    target = await safePath(publicDir, relative || "index.html");
+    target = await safePath(publicDir, relative || "index.html"),
+    cache = relative.startsWith("assets/")
+      ? "public, max-age=31536000, immutable"
+      : undefined;
   try {
-    return await file(res, target, mime(target));
+    return await file(res, target, mime(target), undefined, cache);
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
     if (path.extname(relative)) return json(res, 404, { error: "文件不存在" });

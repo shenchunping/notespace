@@ -33,15 +33,16 @@ import {
 	ArrowDown,
 	Fold,
 	Expand,
+	View,
 	Moon,
 	Sunny,
 } from "@element-plus/icons-vue";
-import { MdEditor, MdPreview } from "md-editor-v3";
-import { sanitizeMarkdown as sanitize } from "../utils/sanitize.js";
 import { api, uploadFile } from "../api/client.js";
 import { createSaveQueue } from "../utils/save-queue.js";
 import { extractAttachments } from "../utils/attachments.js";
 import { createUploadId } from "../utils/browser-compat.js";
+import MarkdownEditor from "../components/MarkdownEditor.vue";
+import MarkdownPreview from "../components/MarkdownPreview.vue";
 import ShareManagement from "../components/ShareManagement.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import { submitFormOnEnter } from "../utils/form-submit.js";
@@ -73,9 +74,8 @@ function deviceChange() {
 	viewportHeight.value = window.visualViewport?.height || window.innerHeight;
 	document.documentElement.style.setProperty("--app-height", viewportHeight.value + "px");
 }
-watch(isMobile, (mobile) => {
+watch(isMobile, () => {
 	navOpen.value = false;
-	if (mobile && mode.value === "split") mode.value = "edit";
 });
 let previousNavFocus;
 watch(navOpen, async (open) => {
@@ -122,11 +122,12 @@ const state = ref({
 	selected = ref(null),
 	title = ref(""),
 	content = ref(""),
-	editor = ref(null),
+	editorRef = ref(null),
 	editorSession = ref(0),
 	saveStatus = ref("已保存"),
-	mode = ref("split"),
-	focusMode = ref(false);
+	mode = ref("edit"),
+	focusMode = ref(false),
+	docWide = ref(false);
 watch([sort, sortDirection, listView, showListDates], () => {
 	try {
 		localStorage.setItem("notespace:list-options", JSON.stringify({ sort: sort.value, direction: sortDirection.value, view: listView.value, showDates: showListDates.value }));
@@ -135,6 +136,9 @@ watch([sort, sortDirection, listView, showListDates], () => {
 	}
 });
 const sortLabel = computed(() => sortOptions.find((option) => option.key === sort.value)?.label || "修改时间");
+const docUpdatedAt = computed(() =>
+	selected.value ? new Date(selected.value.modified).toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "",
+);
 function selectListOption(command) {
 	if (command.startsWith("view:")) listView.value = command.slice(5);
 	else if (command.startsWith("sort:")) {
@@ -147,16 +151,18 @@ function selectListOption(command) {
 	} else if (command === "dates") showListDates.value = !showListDates.value;
 	listOptionsOpen.value = false;
 }
-// MdEditor uses `preview` only during initialization. Control its internal
-// layout explicitly, including when the editor mounts again after reading mode.
-watch(
-	[mode, editor],
-	async ([value, instance]) => {
-		await nextTick();
-		if (instance && instance === editor.value && value === mode.value) instance.togglePreview(value === "split");
-	},
-	{ flush: "post" },
-);
+watch(mode, async (value, previous) => {
+	if (previous === "edit" && value === "preview" && selected.value) await act(flush);
+});
+async function togglePreview() {
+	if (mode.value === "edit") {
+		mode.value = "preview";
+		return;
+	}
+	mode.value = "edit";
+	await nextTick();
+	editorRef.value?.focus();
+}
 const settings = ref(false),
 	shareManagementOpen = ref(false),
 	attachmentDialog = ref(false),
@@ -442,7 +448,7 @@ function folderMenuItems(resource) {
 	].map((item) => ({ ...item, disabled: uploading.value || !resource }));
 }
 async function folderCommand(command, path) {
-	if (command === "new") newItem("note", path);
+	if (command === "new") await newItem("note", path);
 	else if (command === "new-folder") newItem("folder", path);
 	else await resourceCommand(command, path);
 }
@@ -463,9 +469,16 @@ function noteMenuItems(resource) {
 		{ command: "history", label: "历史版本", icon: Clock },
 		{ command: lockCommand, label: lockCommand === "lock" ? "加锁" : "解锁", icon: Lock },
 		{ command: "focus", label: focusMode.value ? "退出专注模式" : "专注编辑", icon: focusMode.value ? Aim : FullScreen, disabled: isMobile.value },
+		{ command: "wide", label: docWide.value ? "退出宽屏" : "宽屏显示", icon: docWide.value ? Fold : Expand },
 		{ command: "delete", label: "移入回收站", icon: Delete, divided: true, danger: true },
 	].map((item) => ({ ...item, disabled: item.disabled || uploading.value || !resource }));
 }
+const editorMenuItems = computed(() => [
+	{ command: "save", label: "保存笔记", icon: Check, disabled: saveStatus.value === "已保存" },
+	{ command: "attachment", label: "附件（" + attachments.value.length + "）", icon: Paperclip },
+	{ command: "upload", label: "上传文件", icon: UploadFilled, disabled: uploading.value },
+	...noteMenuItems(selected.value),
+]);
 const contextItems = computed(() => {
 	const target = contextMenu.value;
 	if (!target) return [];
@@ -499,7 +512,7 @@ async function contextCommand(command) {
 		}
 		if (command === "new") {
 			const parent = target.type === "folder" ? target.path : target.type === "note" ? target.path.split("/").slice(0, -1).join("/") : folder.value;
-			newItem("note", parent);
+			await newItem("note", parent);
 			return;
 		}
 		const resource = state.value.entries.find((entry) => entry.path === target.path) || (selected.value?.path === target.path ? selected.value : null);
@@ -518,7 +531,10 @@ async function resourceCommand(command, path) {
 			await flush();
 			path = selected.value.path;
 		}
-		if (command === "new") newItem("note", path.split("/").slice(0, -1).join("/"));
+		if (command === "save") await manualSave();
+		else if (command === "attachment") attachmentDialog.value = true;
+		else if (command === "upload") pickAttachmentFiles();
+		else if (command === "new") await newItem("note", path.split("/").slice(0, -1).join("/"));
 		else if (command === "favorite") await favorite();
 		else if (command === "share") openShare();
 		else if (command === "revoke-share") await revokeNoteShare(path);
@@ -531,6 +547,7 @@ async function resourceCommand(command, path) {
 		else if (command === "duplicate") await duplicate();
 		else if (command === "export") downloadMarkdown();
 		else if (command === "focus") focusMode.value = !focusMode.value;
+		else if (command === "wide") docWide.value = !docWide.value;
 		else await removeItem(path);
 	});
 }
@@ -611,8 +628,6 @@ const sectionTitle = computed(() => (section.value === "trash" ? "回收站" : s
 const uploading = computed(() => activeUploads.value > 0);
 const attachments = computed(() => extractAttachments(content.value, state.value.attachments));
 const formatSize = (size) => (size === undefined ? "" : size < 1024 ? size + " B" : size < 1048576 ? (size / 1024).toFixed(1) + " KB" : (size / 1048576).toFixed(1) + " MB");
-const toolbars = ["revoke", "next", "-", "bold", "italic", "strikeThrough", "-", "title", "quote", "unorderedList", "orderedList", "task", "-", "codeRow", "code", "link", "image", "table", "=", "save", "catalog"];
-const mobileToolbars = ["revoke", "next", "-", "bold", "italic", "title", "quote", "unorderedList", "task", "code", "link", "image", "table"];
 async function act(fn) {
 	error.value = "";
 	try {
@@ -843,7 +858,7 @@ const saveQueue = createSaveQueue({
 			modified: note.modified,
 		});
 	},
-	commit: ({ note, text, version }, result) => {
+	commit: ({ note, text, title: submittedTitle, version }, result) => {
 		const previous = note.path;
 		const old = state.value.entries.find((e) => e.path === previous);
 		Object.assign(note, result);
@@ -857,13 +872,17 @@ const saveQueue = createSaveQueue({
 		sessionStorage.setItem("notespace:last-note", result.path);
 		if (version === revision) {
 			dirty = false;
-			title.value = result.title;
+			title.value = submittedTitle.trim() ? result.title : "";
 			saveStatus.value = "已保存";
 		}
 	},
 	onError: () => (saveStatus.value = "保存失败"),
 });
 async function flush() {
+	if (editorRef.value) {
+		const latest = editorRef.value.getMarkdown();
+		if (latest !== content.value) content.value = latest;
+	}
 	clearTimeout(timer);
 	saveBusy.value = true;
 	try {
@@ -878,12 +897,38 @@ async function manualSave() {
 		ElMessage.success("笔记已保存到 NAS");
 	});
 }
+async function enterBody() {
+	await act(flush);
+	await nextTick();
+	editorRef.value?.focusStart();
+}
+async function createUntitledNote(parent = "") {
+	await act(async () => {
+		await flush();
+		const dir = parent ? parent + "/" : "";
+		let index = 1,
+			key = dir + "未命名笔记.md";
+		while (state.value.entries.some((e) => e.path === key)) key = dir + "未命名笔记 " + ++index + ".md";
+		await guardedApi("/note", "PUT", { path: key, content: "", modified: null });
+		await load();
+		selected.value = null;
+		mode.value = "edit";
+		await openNote(state.value.entries.find((e) => e.path === key));
+		section.value = "all";
+		folder.value = parent;
+		await nextTick();
+		await nextTick();
+		editorRef.value?.focusTitle();
+		ElMessage.success("已创建未命名笔记");
+	});
+}
 function newItem(kind = "note", parent = folder.value) {
 	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
 	error.value = "";
+	navOpen.value = false;
+	if (kind === "note") return createUntitledNote(parent);
 	itemForm.value = { kind, name: "", parent, from: "" };
 	itemDialog.value = true;
-	navOpen.value = false;
 }
 function renameItem(path) {
 	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
@@ -1007,12 +1052,21 @@ function markdownAttachment(file, result) {
 }
 async function insertMarkdown(text) {
 	if (mode.value === "preview") {
-		mode.value = "split";
+		mode.value = "edit";
 		await nextTick();
 	}
-	if (editor.value) editor.value.insert(() => ({ targetValue: text, select: false }));
+	if (editorRef.value) editorRef.value.insertMarkdown(text);
 	else updateContent(content.value + text);
 	await nextTick();
+}
+function pickAttachmentFiles() {
+	const input = document.createElement("input");
+	input.type = "file";
+	input.multiple = true;
+	input.addEventListener("change", () => {
+		for (const file of Array.from(input.files || [])) uploadRequest({ file, onSuccess() {}, onError() {} });
+	});
+	input.click();
 }
 async function uploadRequest(options) {
 	activeUploads.value++;
@@ -1032,30 +1086,37 @@ async function uploadRequest(options) {
 		activeUploads.value--;
 	}
 }
-async function uploadImages(files, callback) {
+async function uploadEditorImage(file) {
+	if (!selected.value) throw Error("请先选择或新建笔记");
 	activeUploads.value++;
 	try {
-		await act(async () => {
-			await flush();
-			const urls = [];
-			for (const file of files) {
-				const result = await processUpload(file);
-				urls.push({ url: result.url, alt: file.name, title: file.name });
-			}
-			callback(urls);
-			await nextTick();
-			await flush();
-			ElMessage.success("图片已上传到 NAS");
-		});
+		await flush();
+		const result = await processUpload(file);
+		ElMessage.success("图片已上传到 NAS");
+		return result.url;
+	} catch (e) {
+		error.value = e.message;
+		ElMessage.error(e.message);
+		throw e;
 	} finally {
 		activeUploads.value--;
 	}
 }
-async function dropFiles(event) {
-	if (!event.dataTransfer?.files.length) return;
-	event.preventDefault();
-	event.stopPropagation();
-	for (const file of event.dataTransfer.files) await uploadRequest({ file, onSuccess: () => {}, onError: () => {} });
+async function uploadEditorFile(file) {
+	if (!selected.value) throw Error("请先选择或新建笔记");
+	activeUploads.value++;
+	try {
+		await flush();
+		const result = await processUpload(file);
+		ElMessage.success("附件已上传并插入笔记");
+		return { name: file.name, url: result.url };
+	} catch (e) {
+		error.value = e.message;
+		ElMessage.error(e.message);
+		throw e;
+	} finally {
+		activeUploads.value--;
+	}
 }
 async function revokeNoteShare(path) {
 	const share = activeNoteShare(path);
@@ -1375,12 +1436,25 @@ onBeforeUnmount(() => {
 			</el-card>
 		</section>
 	</div>
-	<div v-else class="app-shell" :class="{ 'focus-mode': focusMode && !isMobile, 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'mobile-editor': mobilePane === 'editor', 'mobile-nav-open': navOpen, }" :style="{ '--app-height': viewportHeight + 'px' }">
+	<div v-else class="app-shell" :class="{ 'focus-mode': focusMode && !isMobile, 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'mobile-editor': mobilePane === 'editor', 'mobile-nav-open': navOpen, 'doc-wide': docWide, }" :style="{ '--app-height': viewportHeight + 'px' }">
 		<header v-if="isMobile" class="mobile-header" :inert="navOpen">
 			<el-button text :icon="mobilePane === 'editor' ? ArrowLeft : Menu" @click="mobilePane === 'editor' ? backToList() : (navOpen = true)" :aria-label="mobilePane === 'editor' ? '返回笔记列表' : '打开导航'" />
 			<strong>{{ mobilePane === "editor" && lockView ? (lockView.type === "folder" ? lockView.path.split("/").at(-1) : noteName(lockView.path)) : mobilePane === "editor" && selected ? noteName(selected.path) : sectionTitle }}</strong>
-			<el-button text :icon="FolderOpened" @click="navOpen = true" aria-label="打开文件夹导航" />
-			<el-button text :icon="Plus" @click="newItem('note')" aria-label="新建笔记" />
+			<template v-if="mobilePane === 'editor' && selected && !lockView">
+				<el-button text :icon="mode === 'edit' ? View : EditPen" :aria-label="mode === 'edit' ? '预览' : '编辑'" @click="togglePreview" />
+				<el-dropdown trigger="click" @command="(cmd) => resourceCommand(cmd, selected.path)">
+					<el-button text :icon="MoreFilled" aria-label="笔记操作" />
+					<template #dropdown>
+						<el-dropdown-menu>
+							<el-dropdown-item v-for="item in editorMenuItems" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided" :class="{ 'folder-menu-danger': item.danger, 'note-favorite-menu-active': item.favorited }">{{ item.label }}</el-dropdown-item>
+						</el-dropdown-menu>
+					</template>
+				</el-dropdown>
+			</template>
+			<template v-else>
+				<el-button text :icon="FolderOpened" @click="navOpen = true" aria-label="打开文件夹导航" />
+				<el-button text :icon="Plus" @click="newItem('note')" aria-label="新建笔记" />
+			</template>
 		</header>
 		<div v-if="isMobile && navOpen" class="mobile-nav-backdrop" @click="navOpen = false">
 		</div>
@@ -1551,66 +1625,54 @@ onBeforeUnmount(() => {
 		<main class="editor-panel" :inert="isMobile && navOpen" @contextmenu="openEditorContext">
 			<el-alert v-if="offline && !lockView" title="网络已断开，编辑内容暂留在页面中，连接恢复后会重试保存。" type="warning" :closable="false" show-icon />
 			<el-alert v-if="error" :title="error" type="error" show-icon @close="error = ''" />
+			<div v-if="focusMode && !isMobile" class="focus-exit">
+				<el-button aria-label="退出专注模式" @click="focusMode = false">退出专注</el-button>
+			</div>
 			<template v-if="selected && !lockView">
 				<div v-if="saveStatus === '保存失败'" class="save-recovery">
 					<span>编辑内容尚未保存，请重试或导出副本。</span>
 					<el-button link type="primary" @click="manualSave">重试保存</el-button>
 					<el-button link type="primary" @click="downloadMarkdown">导出 Markdown</el-button>
 				</div>
-				<header class="editor-header">
-					<el-breadcrumb separator="/">
-						<el-breadcrumb-item v-for="part in selected.path.split('/').slice(0, -1)" :key="part">{{ part }}</el-breadcrumb-item>
-						<el-breadcrumb-item>{{ noteName(selected.path) }}</el-breadcrumb-item>
-					</el-breadcrumb>
+				<header class="editor-topbar">
+					<div v-if="!isMobile" class="editor-topbar-start">
+						<el-tooltip :content="sidebarCollapsed ? '展开侧栏' : '收起侧栏'">
+							<el-button text :icon="sidebarCollapsed ? Expand : Fold" :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" aria-controls="folder-sidebar" :aria-expanded="!sidebarCollapsed" @click="sidebarCollapsed = !sidebarCollapsed" />
+						</el-tooltip>
+					</div>
 					<div class="editor-actions">
-						<el-tag :type="saveStatus === '保存失败' ? 'danger' : saveStatus === '已保存' ? 'success' : 'info'" effect="plain" size="small"><el-icon v-if="saveStatus === '已保存'"><Check /></el-icon> {{ saveStatus }}</el-tag>
-						<el-tooltip :content="state.favorites.includes(selected.path) ? '取消收藏' : '收藏笔记'">
+						<el-tooltip v-if="!isMobile" :content="state.favorites.includes(selected.path) ? '取消收藏' : '收藏笔记'">
 							<el-button class="note-favorite-button" :class="{ 'is-favorited': state.favorites.includes(selected.path) }" text :icon="state.favorites.includes(selected.path) ? StarFilled : Star" @click="favorite" :aria-label="state.favorites.includes(selected.path) ? '取消收藏' : '收藏笔记'" :aria-pressed="state.favorites.includes(selected.path)" />
 						</el-tooltip>
-						<el-button :icon="Share" :disabled="selected.protected" :title="selected.protected ? '加锁内容不能分享' : '分享笔记'" @click="openShare">分享</el-button>
+						<el-button text :icon="mode === 'edit' ? View : EditPen" :aria-label="mode === 'edit' ? '预览' : '编辑'" @click="togglePreview"><span class="editor-action-label">{{ mode === "edit" ? "预览" : "编辑" }}</span></el-button>
+						<el-button v-if="!isMobile" :icon="Share" :disabled="selected.protected" :title="selected.protected ? '加锁内容不能分享' : '分享笔记'" @click="openShare"><span class="editor-action-label">分享</span></el-button>
 						<el-dropdown trigger="click" @command="(cmd) => resourceCommand(cmd, selected.path)">
 							<el-button text :icon="MoreFilled" aria-label="笔记操作" />
 							<template #dropdown>
 								<el-dropdown-menu>
-									<el-dropdown-item v-for="item in noteMenuItems(selected)" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided" :class="{ 'folder-menu-danger': item.danger, 'note-favorite-menu-active': item.favorited }">{{ item.label }}</el-dropdown-item>
+									<el-dropdown-item v-for="item in editorMenuItems" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided" :class="{ 'folder-menu-danger': item.danger, 'note-favorite-menu-active': item.favorited }">{{ item.label }}</el-dropdown-item>
 								</el-dropdown-menu>
 							</template>
 						</el-dropdown>
 					</div>
 				</header>
-				<div class="note-title-row">
-					<div>
-						<el-input class="note-title-input" :model-value="title" :disabled="uploading" aria-label="笔记标题" placeholder="输入笔记标题" @update:model-value="updateTitle" @blur="act(flush)" @keydown.enter.prevent="act(flush)" />
-						<p>{{ selected.path }} <span>·</span> {{ new Date(selected.modified).toLocaleString() }}</p>
+				<div class="markdown-area">
+					<MarkdownEditor v-if="mode === 'edit'" :key="editorSession" ref="editorRef" :model-value="content" :title="title" :meta-updated="docUpdatedAt" :word-count="content.length" :save-status="saveStatus" :upload-image="uploadEditorImage" :upload-file="uploadEditorFile" placeholder="正文从这里开始，输入 / 可插入标题、表格、代码块等内容" @update:model-value="updateContent" @update:title="updateTitle" @title-commit="act(flush)" @title-enter="enterBody" @request-attachment="attachmentDialog = true" />
+					<div v-else class="preview-doc">
+						<h1 class="editor-title-display">{{ title.trim() || "无标题" }}</h1>
+						<div class="editor-title-meta">
+							<span v-if="docUpdatedAt">{{ docUpdatedAt }}</span>
+							<span>{{ content.length }} 字</span>
+							<span v-if="saveStatus">{{ saveStatus }}</span>
+						</div>
+						<MarkdownPreview :theme="editorTheme" editor-id="doc-preview" :model-value="content" />
 					</div>
-					<el-button type="primary" plain :icon="Paperclip" @click="attachmentDialog = true">附件 <el-badge v-if="attachments.length" :value="attachments.length" type="primary" /></el-button>
-				</div>
-				<div class="view-toolbar">
-					<el-radio-group v-model="mode" size="small">
-						<el-radio-button value="edit">编辑</el-radio-button>
-						<el-radio-button v-if="!isMobile" value="split">编辑与预览</el-radio-button>
-						<el-radio-button value="preview">阅读</el-radio-button>
-					</el-radio-group>
-					<div>
-						<el-upload :show-file-list="false" :http-request="uploadRequest" multiple :disabled="uploading">
-							<el-button text :icon="UploadFilled" :loading="uploading">上传附件</el-button>
-						</el-upload>
-						<el-button text :icon="Check" @click="manualSave">保存</el-button>
-					</div>
-				</div>
-				<div class="markdown-area" @dragover.prevent @drop.capture="dropFiles">
-					<MdEditor :theme="editorTheme" v-if="mode !== 'preview'" :key="editorSession" ref="editor" :model-value="content" @update:model-value="updateContent" @on-upload-img="uploadImages" @on-save="manualSave" :toolbars="isMobile ? mobileToolbars : toolbars" :preview="mode === 'split'" :sanitize="sanitize" :footers="[]" code-theme="github" preview-theme="github" no-mermaid no-katex no-echarts no-prettier no-img-zoom-in :show-code-row-number="true" placeholder="写下你的想法，支持 Markdown、图片和附件…" />
-					<MdPreview :theme="editorTheme" v-else :model-value="content" :sanitize="sanitize" code-theme="github" preview-theme="github" no-mermaid no-katex no-echarts />
 				</div>
 				<div v-if="uploading" class="inline-upload">
 					<el-icon><UploadFilled /></el-icon>
 					<span>正在上传附件…</span>
 					<el-progress :percentage="jobs.filter((j) => j.status === 'uploading')[0]?.progress || 0" :stroke-width="4" />
 				</div>
-				<footer class="editor-footer">
-					<span><i></i> 自动保存已开启 <span class="footer-divider">|</span> Markdown</span>
-					<span>{{ attachments.length }} 个附件 <span class="footer-divider">|</span> {{ content.length }} 字符 <template v-if="!isMobile"><span class="footer-divider">|</span> Ctrl / ⌘ + S 保存</template></span>
-				</footer>
 			</template>
 			<section v-else-if="selectedTrash && !lockView" class="trash-preview">
 				<header class="trash-preview-header">
@@ -1632,7 +1694,7 @@ onBeforeUnmount(() => {
 						</div>
 						<el-empty v-if="!selectedTrash.entries.length" description="文件夹为空" :image-size="60" />
 					</template>
-					<MdPreview :theme="editorTheme" v-else editor-id="trash-preview" :model-value="selectedTrash.content" :sanitize="sanitize" code-theme="github" preview-theme="github" no-mermaid no-katex no-echarts />
+					<MarkdownPreview v-else :theme="editorTheme" editor-id="trash-preview" :model-value="selectedTrash.content" />
 				</el-scrollbar>
 			</section>
 			<section v-else-if="lockView && !folderUnlock" class="reading-lock-panel" aria-label="阅读密码解锁">
@@ -1825,7 +1887,7 @@ onBeforeUnmount(() => {
 				<button v-for="version in history" :key="version.id" class="version-item" :class="{ active: historyPreview?.id === version.id }" @click="act(() => previewVersion(version))"><strong>{{ new Date(version.created).toLocaleString() }}</strong> <span>{{ version.reason }} · {{ version.characters }} 字符</span></button>
 			</div>
 			<div class="history-content" v-loading="historyBusy">
-				<MdPreview :theme="editorTheme" v-if="historyPreview" editor-id="history-preview" :model-value="historyPreview.content" :sanitize="sanitize" />
+				<MarkdownPreview v-if="historyPreview" :theme="editorTheme" editor-id="history-preview" :model-value="historyPreview.content" />
 				<el-empty v-else description="选择版本查看正文" :image-size="80" />
 			</div>
 		</div>

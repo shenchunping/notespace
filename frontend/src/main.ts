@@ -9,6 +9,7 @@ import "md-editor-v3/lib/style.css";
 import "highlight.js/styles/github.css";
 import hljs from "highlight.js/lib/common";
 import { config } from "md-editor-v3";
+import { previewPlugins } from "./utils/editor-extensions.js";
 import "./styles/app.css";
 import logoUrl from "./assets/logo.js";
 const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]') || document.createElement("link");
@@ -19,6 +20,14 @@ if (!favicon.isConnected) document.head.appendChild(favicon);
 config({
   editorExtensions: {
     highlight: { instance: hljs, css: { github: { light: "", dark: "" } } },
+  },
+  // 正文中的 <br /> 等原始 HTML 需按 HTML 渲染，否则预览会显示成字面标签；输出仍统一经 DOMPurify 清洗。
+  markdownItConfig(md) {
+    md.set({ html: true });
+  },
+  markdownItPlugins(plugins) {
+    plugins.push(...previewPlugins);
+    return plugins;
   },
 });
 createApp(App).use(ElementPlus, { locale: zhCn }).mount("#app");

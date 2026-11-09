@@ -12,6 +12,7 @@ import {
 const problem = (message, status = 400) =>
   Object.assign(Error(message), { status });
 const titleOf = (key) => key.split("/").at(-1).replace(/\.md$/i, "");
+const UNTITLED = "未命名笔记";
 export class NoteResources {
   constructor({ notes, trash, database, config, save }) {
     Object.assign(this, { notes, trash, database, config, save });
@@ -111,25 +112,49 @@ export class NoteResources {
     if (!from.endsWith(".md")) throw problem("笔记必须使用 .md 扩展名");
     const access = this.access(token);
     access.require(from);
+    const source = await safePath(this.notes, from);
+    let sourceReal = null;
+    try {
+      sourceReal = await fs.realpath(source);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    const occupied = async (key) => {
+      try {
+        const real = await fs.realpath(await safePath(this.notes, key));
+        return real !== sourceReal;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        return false;
+      }
+    };
     let to = from;
     if (body.title !== undefined) {
       if (typeof body.title !== "string") throw problem("请输入标题");
-      const name = body.title.trim().replace(/\.md$/i, "");
-      if (!name || name.includes("/") || Buffer.byteLength(name + ".md") > 255)
-        throw problem("标题不能为空或过长");
-      validateResource(name);
-      to = await this.key(
-        (path.posix.dirname(from) === "."
-          ? ""
-          : path.posix.dirname(from) + "/") +
-          name +
-          ".md",
-        { keepLeaf: true },
-      );
+      const name = body.title.trim().replace(/\.md$/i, ""),
+        untitled = !name;
+      if (
+        (!untitled && name.includes("/")) ||
+        Buffer.byteLength((untitled ? UNTITLED : name) + ".md") > 255
+      )
+        throw problem("标题过长或包含无效路径");
+      const dir =
+        path.posix.dirname(from) === "." ? "" : path.posix.dirname(from) + "/";
+      if (untitled) {
+        for (let index = 1; ; index += 1) {
+          to = await this.key(
+            dir + UNTITLED + (index > 1 ? " " + index : "") + ".md",
+            { keepLeaf: true },
+          );
+          if (!(await occupied(to))) break;
+        }
+      } else {
+        validateResource(name);
+        to = await this.key(dir + name + ".md", { keepLeaf: true });
+      }
       access.require(to);
     }
-    const source = await safePath(this.notes, from),
-      target = await safePath(this.notes, to);
+    const target = await safePath(this.notes, to);
     let old = null,
       previous;
     try {

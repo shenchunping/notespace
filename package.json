@@ -12,6 +12,9 @@
     },
     "dependencies": {
         "@element-plus/icons-vue": "^2.3.2",
+        "@milkdown/crepe": "^7.23.0",
+        "@milkdown/kit": "^7.23.0",
+        "@plantuml/core": "^1.2026.9",
         "dompurify": "^3.2.7",
         "element-plus": "^2.14.7",
         "highlight.js": "^11.12.0",
