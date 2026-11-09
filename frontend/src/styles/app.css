@@ -16,6 +16,7 @@
   --el-border-color: #e0e7e3;
   /* 文档排版 token：编辑与阅读共用 */
   --doc-paper: #fff;
+  --doc-font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
   --doc-font-size: 16px;
   --doc-line-height: 1.8;
   --doc-paragraph-gap: 0.9em;
@@ -427,7 +428,7 @@ p {
   margin: 10px 0;
 }
 .editor-panel {
-  --doc-width: 780px;
+  --doc-width: var(--doc-page-width, 780px);
   background: #f3f6f3;
   display: flex;
   flex-direction: column;
@@ -688,6 +689,7 @@ p {
   min-height: 0;
   display: flex;
   overflow: hidden;
+  position: relative;
 }
 .preview-doc {
   display: flex;
@@ -757,6 +759,7 @@ p {
 .md-editor-preview {
   font-size: var(--doc-font-size) !important;
   line-height: var(--doc-line-height) !important;
+  font-family: var(--doc-font-family);
 }
 .md-editor-preview p {
   margin: 0 0 var(--doc-paragraph-gap) !important;
@@ -816,6 +819,43 @@ p {
 }
 .md-editor-preview img {
   max-width: 100%;
+  border-radius: 7px;
+}
+/* 预览链接卡片 */
+.md-editor-preview .link-card {
+  margin: 0 0 var(--doc-paragraph-gap);
+  padding: 12px 16px;
+  border: 1px solid #e0e7e3;
+  border-radius: 10px;
+  background: #f8fbf9;
+}
+.md-editor-preview .link-card-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+}
+.md-editor-preview .link-card-domain {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+.md-editor-preview .link-card-label {
+  color: var(--el-text-color-secondary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* 预览图片图注 */
+.md-editor-preview .md-image-figure {
+  margin: 0 0 var(--doc-paragraph-gap);
+  text-align: center;
+}
+.md-editor-preview .md-image-figure figcaption {
+  margin-top: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.md-editor-preview .md-image-figure img {
   border-radius: 7px;
 }
 .markdown-area .preview-doc .md-editor-preview-wrapper {
@@ -878,6 +918,7 @@ p {
   margin: 0 auto;
   padding: 8px 30px 80px;
   outline: none;
+  font-family: var(--doc-font-family);
   font-size: var(--doc-font-size);
   line-height: var(--doc-line-height);
   color: #39483e;
@@ -920,6 +961,9 @@ p {
   border-radius: 7px;
 }
 .markdown-area .milkdown .milkdown-top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   background: #fdfefd;
   border-bottom-color: #edf1eb;
 }
@@ -942,6 +986,127 @@ p {
 .markdown-area .milkdown table th {
   background: #f5faf6;
 }
+.markdown-area .milkdown .ProseMirror th {
+  background: #f5faf6;
+}
+.markdown-area .milkdown .ProseMirror :is(th, td) {
+  padding: 8px 12px;
+  border: 1px solid #e5ece7;
+}
+/* 斜杠菜单：对齐语雀，常用块为图标网格，「基础」为双列卡片 */
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact {
+  width: 300px;
+  max-width: calc(100vw - 48px);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .tab-group {
+  display: none;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-groups {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  padding: 6px 14px 14px;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group h6 {
+  padding: 10px 4px 6px;
+  color: #9aa39f;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+/* 文本与列表两组合并为一个连续网格：分组和列表都不生成独立盒子 */
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="grid"] {
+  display: contents;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="grid"] h6 {
+  display: none;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="grid"] ul {
+  display: contents;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="grid"] li {
+  min-width: 0;
+  height: 38px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  border-radius: 6px;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="grid"] li > .milkdown-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* Icon 组件本身就是一个 span，只隐藏文字标签，避免把图标一起隐藏 */
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="grid"] li > span:not(.milkdown-icon) {
+  display: none;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="grid"] li svg {
+  width: 18px;
+  height: 18px;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group::before {
+  display: none;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="cards"] {
+  grid-column: 1 / -1;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="cards"] ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 8px;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="cards"] li {
+  min-width: 0;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid #eceee9;
+  border-radius: 8px;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="cards"] li > .milkdown-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  border: 1px solid #e8ebe6;
+  border-radius: 6px;
+  background: #fff;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="cards"] li > .milkdown-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .menu-group[data-slash-layout="cards"] li > span:not(.milkdown-icon) {
+  font-size: 13px;
+  font-weight: 400;
+}
+/* 编辑器内链接卡片 */
+.markdown-area .milkdown .ProseMirror .link-card-paragraph {
+  margin: 0 0 var(--doc-paragraph-gap);
+  padding: 12px 16px;
+  border: 1px solid #e0e7e3;
+  border-radius: 10px;
+  background: #f8fbf9;
+}
+.markdown-area .milkdown .ProseMirror .link-card-paragraph a {
+  text-decoration: none;
+  color: inherit;
+}
+.markdown-area .milkdown .ProseMirror .link-card-domain {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+}
 .markdown-area .milkdown .ProseMirror blockquote {
   padding-left: 16px;
   color: #5d6f64;
@@ -953,8 +1118,7 @@ p {
   background: #4d7260;
 }
 .markdown-area .milkdown .milkdown-slash-menu {
-  max-height: 320px;
-  overflow-y: auto;
+  max-height: none;
   z-index: 30;
   border: 1px solid #edf0eb;
 }
@@ -1921,6 +2085,8 @@ html.dark .markdown-area .milkdown .ProseMirror blockquote { color: #a7b6ac; }
 html.dark .markdown-area .milkdown .ProseMirror blockquote::before { background: #70b99a; }
 html.dark .markdown-area .milkdown .milkdown-slash-menu { background: #252e30; border-color: #303b35; color: #dce5df; }
 html.dark .markdown-area .milkdown .milkdown-slash-menu :is(.selected, .active, .hover) { background: #2b3831; }
+html.dark .markdown-area .milkdown .milkdown-slash-menu .menu-group[data-slash-layout="cards"] li { border-color: #303b35; }
+html.dark .markdown-area .milkdown .milkdown-slash-menu .menu-group[data-slash-layout="cards"] li > .milkdown-icon { background: #26312b; border-color: #303b35; }
 html.dark .md-editor-toolbar-wrapper { border-bottom-color: #303b35 !important; }
 html.dark .md-editor-input-wrapper .cm-editor { background: #1b2227; color: #dce5df; }
 html.dark .md-editor-input-wrapper .cm-gutters { background: #20282d; color: #7d8f85; }

@@ -45,8 +45,12 @@ import MarkdownEditor from "../components/MarkdownEditor.vue";
 import MarkdownPreview from "../components/MarkdownPreview.vue";
 import ShareManagement from "../components/ShareManagement.vue";
 import ContextMenu from "../components/ContextMenu.vue";
+import EditorOutline from "../components/EditorOutline.vue";
+import TypographySettings from "../components/TypographySettings.vue";
 import { submitFormOnEnter } from "../utils/form-submit.js";
+import { countTaskItems } from "../utils/markdown-headings.js";
 import { themePreference, isDark, editorTheme, toggleTheme } from "../stores/theme.js";
+import { readNoteTypography, typographyVars, globalTypography } from "../stores/typography.js";
 import logoUrl from "../assets/logo.js";
 const ready = ref(false),
 	booting = ref(true),
@@ -128,6 +132,20 @@ const state = ref({
 	mode = ref("edit"),
 	focusMode = ref(false),
 	docWide = ref(false);
+const outlineOpen = ref(localStorage.getItem("notespace:outline-open") !== "false");
+watch(outlineOpen, (open) => {
+	localStorage.setItem("notespace:outline-open", String(open));
+});
+const typographyDialog = ref(false),
+	typographyRevision = ref(0),
+	isFullscreen = ref(false);
+const typographyStyle = computed(() => {
+	typographyRevision.value;
+	void globalTypography.fontSize;
+	const vars = typographyVars(readNoteTypography(selected.value?.path));
+	return { ...vars, "--doc-page-width": vars["--doc-width"] };
+});
+const todoStats = computed(() => countTaskItems(content.value));
 watch([sort, sortDirection, listView, showListDates], () => {
 	try {
 		localStorage.setItem("notespace:list-options", JSON.stringify({ sort: sort.value, direction: sortDirection.value, view: listView.value, showDates: showListDates.value }));
@@ -162,6 +180,16 @@ async function togglePreview() {
 	mode.value = "edit";
 	await nextTick();
 	editorRef.value?.focus();
+}
+function toggleFullscreen() {
+	if (document.fullscreenElement) {
+		document.exitFullscreen();
+		return;
+	}
+	document.documentElement.requestFullscreen().catch(() => ElMessage.error("当前浏览器不支持全屏"));
+}
+function syncFullscreen() {
+	isFullscreen.value = Boolean(document.fullscreenElement);
 }
 const settings = ref(false),
 	shareManagementOpen = ref(false),
@@ -478,6 +506,9 @@ const editorMenuItems = computed(() => [
 	{ command: "attachment", label: "附件（" + attachments.value.length + "）", icon: Paperclip },
 	{ command: "upload", label: "上传文件", icon: UploadFilled, disabled: uploading.value },
 	...noteMenuItems(selected.value),
+	{ command: "typography", label: "排版设置", icon: Setting },
+	{ command: "fullscreen", label: isFullscreen.value ? "退出全屏" : "全屏显示", icon: FullScreen },
+	{ command: "code-fullscreen", label: "代码块全屏", icon: FullScreen },
 ]);
 const contextItems = computed(() => {
 	const target = contextMenu.value;
@@ -548,6 +579,11 @@ async function resourceCommand(command, path) {
 		else if (command === "export") downloadMarkdown();
 		else if (command === "focus") focusMode.value = !focusMode.value;
 		else if (command === "wide") docWide.value = !docWide.value;
+		else if (command === "typography") typographyDialog.value = true;
+		else if (command === "fullscreen") toggleFullscreen();
+		else if (command === "code-fullscreen") {
+			if (!editorRef.value?.toggleCodeFullscreen?.()) ElMessage.info("请将光标放到代码块内再使用全屏");
+		}
 		else await removeItem(path);
 	});
 }
@@ -1345,6 +1381,7 @@ onMounted(async () => {
 	window.addEventListener("offline", networkChange);
 	window.addEventListener("beforeunload", beforeUnload);
 	window.addEventListener("keydown", keydown);
+	document.addEventListener("fullscreenchange", syncFullscreen);
 	try {
 		initialized.value = (await api("/status")).initialized;
 		if (initialized.value) {
@@ -1372,6 +1409,7 @@ onBeforeUnmount(() => {
 	clearTimeout(timer);
 	window.removeEventListener("beforeunload", beforeUnload);
 	window.removeEventListener("keydown", keydown);
+	document.removeEventListener("fullscreenchange", syncFullscreen);
 });
 </script>
 
@@ -1436,7 +1474,7 @@ onBeforeUnmount(() => {
 			</el-card>
 		</section>
 	</div>
-	<div v-else class="app-shell" :class="{ 'focus-mode': focusMode && !isMobile, 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'mobile-editor': mobilePane === 'editor', 'mobile-nav-open': navOpen, 'doc-wide': docWide, }" :style="{ '--app-height': viewportHeight + 'px' }">
+	<div v-else class="app-shell" :class="{ 'focus-mode': focusMode && !isMobile, 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'mobile-editor': mobilePane === 'editor', 'mobile-nav-open': navOpen, 'doc-wide': docWide, }" :style="{ '--app-height': viewportHeight + 'px', ...typographyStyle }">
 		<header v-if="isMobile" class="mobile-header" :inert="navOpen">
 			<el-button text :icon="mobilePane === 'editor' ? ArrowLeft : Menu" @click="mobilePane === 'editor' ? backToList() : (navOpen = true)" :aria-label="mobilePane === 'editor' ? '返回笔记列表' : '打开导航'" />
 			<strong>{{ mobilePane === "editor" && lockView ? (lockView.type === "folder" ? lockView.path.split("/").at(-1) : noteName(lockView.path)) : mobilePane === "editor" && selected ? noteName(selected.path) : sectionTitle }}</strong>
@@ -1644,7 +1682,13 @@ onBeforeUnmount(() => {
 						<el-tooltip v-if="!isMobile" :content="state.favorites.includes(selected.path) ? '取消收藏' : '收藏笔记'">
 							<el-button class="note-favorite-button" :class="{ 'is-favorited': state.favorites.includes(selected.path) }" text :icon="state.favorites.includes(selected.path) ? StarFilled : Star" @click="favorite" :aria-label="state.favorites.includes(selected.path) ? '取消收藏' : '收藏笔记'" :aria-pressed="state.favorites.includes(selected.path)" />
 						</el-tooltip>
+						<el-tooltip v-if="!isMobile" content="目录">
+							<el-button text :icon="Operation" aria-label="目录" :aria-pressed="outlineOpen" @click="outlineOpen = !outlineOpen" />
+						</el-tooltip>
 						<el-button text :icon="mode === 'edit' ? View : EditPen" :aria-label="mode === 'edit' ? '预览' : '编辑'" @click="togglePreview"><span class="editor-action-label">{{ mode === "edit" ? "预览" : "编辑" }}</span></el-button>
+						<el-tooltip v-if="!isMobile" content="历史版本">
+							<el-button text :icon="Clock" aria-label="历史版本" @click="act(openHistory)" />
+						</el-tooltip>
 						<el-button v-if="!isMobile" :icon="Share" :disabled="selected.protected" :title="selected.protected ? '加锁内容不能分享' : '分享笔记'" @click="openShare"><span class="editor-action-label">分享</span></el-button>
 						<el-dropdown trigger="click" @command="(cmd) => resourceCommand(cmd, selected.path)">
 							<el-button text :icon="MoreFilled" aria-label="笔记操作" />
@@ -1663,10 +1707,12 @@ onBeforeUnmount(() => {
 						<div class="editor-title-meta">
 							<span v-if="docUpdatedAt">{{ docUpdatedAt }}</span>
 							<span>{{ content.length }} 字</span>
+							<span v-if="todoStats.total">待办 {{ todoStats.checked }}/{{ todoStats.total }}</span>
 							<span v-if="saveStatus">{{ saveStatus }}</span>
 						</div>
 						<MarkdownPreview :theme="editorTheme" editor-id="doc-preview" :model-value="content" />
 					</div>
+					<EditorOutline v-if="!isMobile && outlineOpen && selected && !lockView" :content="content" :mode="mode" />
 				</div>
 				<div v-if="uploading" class="inline-upload">
 					<el-icon><UploadFilled /></el-icon>
@@ -1876,6 +1922,7 @@ onBeforeUnmount(() => {
 			<el-button type="primary" :loading="lockBusy" native-type="submit" form="reading-password-form">保存阅读密码</el-button>
 		</template>
 	</el-dialog>
+	<TypographySettings v-model="typographyDialog" :note-path="selected?.path || ''" @applied="typographyRevision++" />
 	<el-dialog v-model="historyDialog" title="正文版本" top="6vh" width="900px" class="history-dialog">
 		<div class="history-caption">
 			<span>保留最近 50 份正文，自动记录最多每分钟一次。</span>
