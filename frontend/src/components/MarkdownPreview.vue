@@ -1,8 +1,8 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, computed } from "vue";
 import { MdPreview } from "md-editor-v3";
 import { sanitizeMarkdown } from "../utils/sanitize.js";
-import { refreshPlantUml } from "../utils/plantuml.js";
+import { refreshDiagrams } from "../utils/diagrams.js";
 import { normalizePreviewMarkdown } from "../utils/preview-markdown.js";
 
 const props = defineProps({
@@ -40,7 +40,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleWindowKeydown)
 
 <template>
 	<div class="markdown-preview-host" @click="handlePreviewClick">
-		<MdPreview :theme="theme" :editor-id="editorId" :model-value="normalized" :sanitize="sanitizeMarkdown" @on-html-changed="refreshPlantUml" code-theme="github" preview-theme="github" no-mermaid no-echarts />
+		<MdPreview :theme="theme" :editor-id="editorId" :model-value="normalized" :sanitize="sanitizeMarkdown" @on-html-changed="refreshDiagrams" code-theme="github" preview-theme="github" no-mermaid no-echarts no-img-zoom-in />
 	</div>
 	<div v-if="lightbox" class="ns-image-lightbox" @click="closeLightbox">
 		<img :src="lightbox" alt="" @click.stop />

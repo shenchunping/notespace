@@ -1,26 +1,37 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { Crepe, CrepeFeature } from "@milkdown/crepe";
 import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
 import { commandsCtx, editorViewCtx } from "@milkdown/kit/core";
 import { $prose, insert, replaceAll } from "@milkdown/kit/utils";
 import { blockquoteSchema, clearTextInCurrentBlockCommand, codeBlockSchema, headingSchema, paragraphSchema, setBlockTypeCommand, wrapInBlockTypeCommand } from "@milkdown/kit/preset/commonmark";
+import { columnResizingPlugin } from "@milkdown/kit/preset/gfm";
 import { redoCommand, undoCommand } from "@milkdown/kit/plugin/history";
 import { DOMParser as ProseDOMParser, Fragment, Slice } from "@milkdown/kit/prose/model";
 import { NodeSelection, Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
-import { Bottom, ChatLineSquare, CopyDocument, Delete, Document, Top } from "@element-plus/icons-vue";
+import { CellSelection } from "@milkdown/kit/prose/tables";
+import { Aim, Back, Bottom, Brush, ChatLineSquare, Connection, CopyDocument, DArrowLeft, DArrowRight, Delete, Document, FullScreen, Plus, Remove, Right, ScaleToOriginal, Top } from "@element-plus/icons-vue";
 import { EditorView } from "@codemirror/view";
+import { Compartment } from "@codemirror/state";
+import { ElMessage, ElMessageBox } from "element-plus";
 import ContextMenu from "./ContextMenu.vue";
+import EditorIcon from "./EditorIcon.vue";
 import EmojiPicker from "./EmojiPicker.vue";
+import TableToolbar from "./TableToolbar.vue";
 import { ALERT_TYPE_PATTERN, COLLAPSE_MARKER, customSlashItems } from "../utils/editor-extensions.js";
+import { editorIconMarkup } from "../utils/editor-icons.js";
+import { CODE_LANGUAGES } from "../utils/code-languages.js";
+import { DIAGRAM_LANGUAGES, clampDiagramHeight, clampDiagramWidth, diagramLabel, diagramLayoutKey, diagramTemplate, diagramTemplates, diagramTemplateId, isDiagramLanguage, readDiagramLayout, renderDiagram, writeDiagramLayout } from "../utils/diagrams.js";
+import { isDark } from "../stores/theme.js";
 import { countTaskItems } from "../utils/markdown-headings.js";
 import { isLinkCardUrl, linkCardInfo } from "../utils/link-card.js";
 import { listFoldPlugin } from "../utils/list-fold.js";
 import { extractPastedHtml } from "../utils/paste-clean.js";
 import { parseAttachmentUrl, withFileSize } from "../utils/attachments.js";
 import { IMAGE_WIDTH_PRESETS, hasImageStyle, imageStyleClassList, parseImageStyle, withImageStyle } from "../utils/image-style.js";
+import { canMergeCells, canSplitCell, installTableClipboardProps, normalizeHtmlTables, readTableState, richTableExtensions, syncTableDom, tableCommands } from "../utils/rich-table.js";
 
 const props = defineProps({
 	modelValue: { type: String, default: "" },
@@ -58,17 +69,43 @@ const redoIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
 const clearFormatIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M5 4h14v2.5h-5.6V17h-2.8V6.5H5V4Z"/><path fill="currentColor" d="M3.7 3.3 2.3 4.7l16 16 1.4-1.4-16-16Z"/></svg>`;
 const codeBlockIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M9.4 16.6 4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4Zm5.2 0 4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4Z"/></svg>`;
 const mathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M18 4H6v2l6.5 6L6 18v2h12v-3h-7l5-5-5-5h7V4Z"/></svg>`;
+const attachIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M14.5 3A5.5 5.5 0 0 0 9 8.5v8a3.5 3.5 0 0 0 7 0V7h-2v9.5a1.5 1.5 0 0 1-3 0v-8a3.5 3.5 0 0 1 7 0V17h2V8.5A5.5 5.5 0 0 0 14.5 3Z"/></svg>`;
+const diagramIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h6v5H3V3Zm12 0h6v5h-6V3ZM3 16h6v5H3v-5Zm12 0h6v5h-6v-5ZM9 5.5h1.5V8H12v8h-1.5v2.5h-1.5V16H7.5V8H9V5.5Zm6 0V8h1.5v8H15v2.5h-1.5V16H12V8h1.5V5.5h1.5Z"/></svg>`;
+const localFileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Zm-1 7V3.5L18.5 9H13Z"/></svg>`;
+const emojiToolIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5c2.33 0 4.31-1.46 5.11-3.5H6.89c.8 2.04 2.78 3.5 5.11 3.5Z"/></svg>`;
+const inlineMathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M4 5h9v2H6.8l3.7 4.6L6 17h7.2v2H4l4.7-6.4L4 5Zm13 0h3v2h-3V5Zm0 6h3v2h-3v-2Zm0 6h3v2h-3v-2Z"/></svg>`;
+const wrapIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M4 5h16v2H4V5Zm0 6h12a3 3 0 1 1 0 6h-2v-2h2a1 1 0 1 0 0-2H4v-2Zm0 6h5v2H4v-2Z"/></svg>`;
+
+function withTooltip(icon, label) {
+	return icon.replace(">", `><title>${label}</title>`);
+}
 
 const rootEl = ref(null);
 const titleHost = ref(null);
 const titleEl = ref(null);
 const blockMenu = ref(null);
+const tableMenu = ref(null);
 const codeFullscreen = ref(false);
+const tableToolbarState = shallowRef(null);
+const tableToolbarPosition = ref({ left: 0, top: 0 });
+const tableToolbarRef = ref(null);
+const tableEdge = shallowRef(null);
+const tableFullscreenPos = ref(null);
 const imageMenu = ref(null);
+const imageResizeHint = ref(null);
+const imageUpload = ref(null);
 const emojiMenu = ref(null);
 const statusMenu = ref(null);
 const statusMenuEl = ref(null);
 const imageLightbox = ref("");
+const imagePanel = ref("");
+const imageTextField = ref("");
+const imageTextValue = ref("");
+const imageTextInput = ref(null);
+const diagramMenu = ref(null);
+const diagramMenuEl = ref(null);
+const cardMenu = ref(null);
+const cardMenuEl = ref(null);
 const imageWidthValue = ref("");
 const imageWidthUnit = ref("%");
 const imageHeightValue = ref("");
@@ -85,9 +122,24 @@ let disposed = false;
 let ready = false;
 let slashMenuObserver = null;
 let menuWaitObserver = null;
+let slashMenuPositionRaf = null;
 let activeImagePos = null;
 let imageResize = null;
+let imageReplaceUploading = false;
+let imageUploadBusy = false;
 let slashUploading = false;
+let diagramToolsObserver = null;
+let diagramDecorRaf = null;
+let diagramWidthDrag = null;
+let diagramHeightDrag = null;
+let tableToolbarRaf = null;
+let tableToolbarWidth = 0;
+let tableToolbarHeight = 38;
+let tableEdgeRaf = null;
+let tableEdgeHideTimer = null;
+let tableEdgeCell = null;
+let tableFullscreenEl = null;
+let tableToolbarDismissedPos = null;
 
 const IMAGE_NODE_NAMES = new Set(["image", "image-block"]);
 const IMAGE_POSITION_CSS = { t: "top", c: "center", b: "bottom", l: "left", r: "right" };
@@ -107,6 +159,13 @@ const IMAGE_POS_OPTIONS = [
 	{ value: "r", label: "右" },
 ];
 const IMAGE_HANDLE_CORNERS = ["nw", "ne", "sw", "se"];
+const IMAGE_TOOLBAR_HEIGHT = 40;
+const DIAGRAM_MENU_HINTS = {
+	plantuml: "时序图、类图、用例图",
+	mermaid: "流程图、时序图、甘特图",
+	flowchart: "经典流程与分支",
+	graphviz: "DOT 关系图",
+};
 
 function isImageNode(node) {
 	return !!node && IMAGE_NODE_NAMES.has(node.type.name);
@@ -114,6 +173,18 @@ function isImageNode(node) {
 
 function imageStyleOf(node) {
 	return parseImageStyle(node?.attrs?.src || "").style;
+}
+
+function imageFileName(src) {
+	const base = parseImageStyle(src || "").base;
+	if (!base) return "";
+	const segment = base.split(/[?#]/)[0].split("/").pop() || "";
+	if (!segment) return "";
+	try {
+		return decodeURIComponent(segment);
+	} catch {
+		return segment;
+	}
 }
 
 function editorImageStyle(style) {
@@ -124,7 +195,6 @@ function editorImageStyle(style) {
 		parts.push("--ns-img-width:1");
 	}
 	if (style.height != null) {
-		parts.push(`height:${style.height}px`);
 		parts.push(`--ns-img-height:${style.height}px`);
 	}
 	if (style.ratio) {
@@ -140,6 +210,7 @@ function editorImageStyle(style) {
 }
 
 const codeFullscreenKey = new PluginKey("codeFullscreen");
+const codeWrapCompartment = new Compartment();
 const codeFullscreenPlugin = $prose(
 	() =>
 		new Plugin({
@@ -267,6 +338,82 @@ const imageStylePlugin = $prose(
 		}),
 );
 
+// 文本绘图沿用围栏代码块存储，编辑态通过装饰增加卡片类名，并补齐语言切换后的示例模板。
+const diagramCardPlugin = $prose(
+	() =>
+		new Plugin({
+			props: {
+				decorations(state) {
+					const decorations = [];
+					state.doc.descendants((node, pos) => {
+						if (node.type.name !== "code_block" || !isDiagramLanguage(node.attrs.language)) return;
+						decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "ns-diagram-card" }));
+					});
+					return decorations.length ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
+				},
+			},
+			appendTransaction(transactions, oldState, newState) {
+				if (!transactions.some((transaction) => transaction.docChanged)) return null;
+				let next = null;
+				newState.doc.descendants((node, pos) => {
+					if (next) return;
+					if (node.type.name !== "code_block") return;
+					if (!isDiagramLanguage(node.attrs.language)) return;
+					if (node.content.size) return;
+					const previous = oldState.doc.nodeAt(pos);
+					if (!previous || previous.type.name !== "code_block") return;
+					if (previous.attrs.language === node.attrs.language) return;
+					const template = diagramTemplate(node.attrs.language);
+					if (!template) return;
+					next = newState.tr.insertText(template, pos + 1);
+				});
+				return next;
+			},
+		}),
+);
+
+const previewSequences = new WeakMap();
+const previewTimers = new WeakMap();
+
+function escapePreviewText(value) {
+	return String(value).replace(/[&<>"']/g, (char) => {
+		if (char === "&") return "&amp;";
+		if (char === "<") return "&lt;";
+		if (char === ">") return "&gt;";
+		if (char === '"') return "&quot;";
+		return "&#39;";
+	});
+}
+
+// 代码块预览按语言异步渲染，连续输入时只保留最后一次结果。
+function renderDiagramPreview(language, content, applyPreview) {
+	if (!isDiagramLanguage(language)) return null;
+	const source = String(content || "").trim();
+	const sequence = (previewSequences.get(applyPreview) || 0) + 1;
+	previewSequences.set(applyPreview, sequence);
+	clearTimeout(previewTimers.get(applyPreview));
+	if (!source) {
+		applyPreview('<div class="ns-diagram-empty">输入语法后自动渲染</div>');
+		return undefined;
+	}
+	applyPreview('<div class="ns-diagram-loading">正在渲染图形…</div>');
+	const timer = setTimeout(() => {
+		renderDiagram(language, source)
+			.then((svg) => {
+				if (previewSequences.get(applyPreview) !== sequence) return;
+				applyPreview(svg);
+			})
+			.catch((error) => {
+				if (previewSequences.get(applyPreview) !== sequence) return;
+				applyPreview(`<div class="ns-diagram-error">渲染失败：${escapePreviewText(error?.message || error)}</div><pre class="ns-diagram-source"><code>${escapePreviewText(source)}</code></pre>`);
+			});
+	}, 220);
+	previewTimers.set(applyPreview, timer);
+	return undefined;
+}
+
+
+
 function imageDomRect(el) {
 	const image = el.matches("img") ? el : el.querySelector("img");
 	return (image || el).getBoundingClientRect();
@@ -282,11 +429,14 @@ function setImageMenu(view, selection) {
 		return;
 	}
 	const rect = imageDomRect(el);
+	const image = el.matches("img") ? el : el.querySelector("img");
 	const style = imageStyleOf(node);
+	const above = rect.top - IMAGE_TOOLBAR_HEIGHT - 8;
 	imageMenu.value = {
 		pos,
 		x: rect.left,
-		y: rect.bottom + 8,
+		y: above < 8 ? rect.bottom + 8 : above,
+		centerX: rect.left + rect.width / 2,
 		width: rect.width,
 		height: rect.height,
 		top: rect.top,
@@ -296,10 +446,15 @@ function setImageMenu(view, selection) {
 		src: node.attrs.src || "",
 		alt: style.alt || node.attrs.alt || "",
 		title: node.type.name === "image-block" ? node.attrs.caption || "" : node.attrs.title || "",
+		fileName: imageFileName(node.attrs.src || ""),
+		naturalWidth: image?.naturalWidth || 0,
+		naturalHeight: image?.naturalHeight || 0,
 		style,
 	};
 	if (activeImagePos !== pos) {
 		activeImagePos = pos;
+		imagePanel.value = "";
+		imageTextField.value = "";
 		imageWidthValue.value = style.width ? style.width.value : "";
 		imageWidthUnit.value = style.width ? style.width.unit : "%";
 		imageHeightValue.value = style.height != null ? style.height : "";
@@ -310,7 +465,11 @@ function setImageMenu(view, selection) {
 
 function clearImageMenu() {
 	imageMenu.value = null;
+	imageResizeHint.value = null;
 	activeImagePos = null;
+	imagePanel.value = "";
+	imageTextField.value = "";
+	imageTextValue.value = "";
 }
 
 const imageMenuKey = new PluginKey("imageMenu");
@@ -319,6 +478,18 @@ const imageMenuPlugin = $prose(
 		new Plugin({
 			key: imageMenuKey,
 			props: {
+				handleKeyDown(view, event) {
+					if (event.key !== "Delete" && event.key !== "Backspace") return false;
+					const { selection } = view.state;
+					if (!(selection instanceof NodeSelection) || !isImageNode(selection.node)) return false;
+					event.preventDefault();
+					const from = selection.from;
+					const tr = view.state.tr.delete(selection.from, selection.to);
+					tr.setSelection(imageExitSelection(tr.doc, from));
+					view.dispatch(tr);
+					clearImageMenu();
+					return true;
+				},
 				dblclick(view, event) {
 					const target = event.target instanceof Element ? event.target.closest("img") : null;
 					if (!target || target.closest(".katex")) return false;
@@ -385,20 +556,603 @@ function sanitizeLabel(name) {
 function applyExternalMarkdown(value) {
 	if (disposed || !crepe || !ready || typeof value !== "string") return;
 	if (value === lastMarkdown) return;
+	clearTableFullscreen();
+	tableToolbarState.value = null;
+	tableToolbarDismissedPos = null;
 	crepe.editor.action(replaceAll(value));
 	lastMarkdown = crepe.getMarkdown();
+	nextTick(() => {
+		if (disposed || !editorView) return;
+		normalizeHtmlTables(editorView);
+	});
 }
 
-function insertPlantUml(ctx) {
-	const commands = ctx.get(commandsCtx);
-	commands.call(clearTextInCurrentBlockCommand.key);
-	commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx), attrs: { language: "plantuml" } });
+function insertDiagram(ctx, language, templateId = "") {
+	const template = diagramTemplate(language, templateId);
+	if (!template) return;
 	const view = ctx.get(editorViewCtx);
+	const { state } = view;
+	const { $from } = state.selection;
+	const commands = ctx.get(commandsCtx);
+	const currentEmpty = $from.parent.isTextblock && $from.parent.content.size === 0;
+	if (currentEmpty) {
+		commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx), attrs: { language } });
+		const from = view.state.selection.from;
+		const tr = view.state.tr.insertText(template, from);
+		tr.setSelection(TextSelection.create(tr.doc, from + template.length));
+		view.dispatch(tr.scrollIntoView());
+	} else {
+		const node = codeBlockSchema.type(ctx).create({ language }, state.schema.text(template));
+		const pos = $from.after($from.depth);
+		const tr = state.tr.insert(pos, node);
+		tr.setSelection(TextSelection.create(tr.doc, pos + 1 + template.length));
+		view.dispatch(tr.scrollIntoView());
+	}
+	view.focus();
+}
+
+function insertInlineMath(ctx) {
+	const view = ctx.get(editorViewCtx);
+	const type = view.state.schema.nodes.math_inline;
+	if (!type) return;
 	const { from } = view.state.selection;
-	const tr = view.state.tr.insertText("@startuml\n\n@enduml", from);
-	tr.setSelection(TextSelection.create(tr.doc, from + "@startuml\n".length));
+	const tr = view.state.tr.replaceSelectionWith(type.create({ value: "" }));
+	tr.setSelection(NodeSelection.create(tr.doc, from));
 	view.dispatch(tr.scrollIntoView());
 	view.focus();
+}
+
+let diagramCtx = null;
+
+// 工具栏入口不清理当前文本块；斜杠入口先清掉 "/查询" 再插入。
+function openDiagramMenu(ctx, fromSlash = false) {
+	if (fromSlash) ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+	diagramCtx = ctx;
+	diagramMenu.value = { ...slashMenuCoords(ctx), step: "language", language: "" };
+	nextTick(() => {
+		const first = diagramMenuEl.value?.querySelector("button");
+		first?.focus();
+	});
+}
+
+function pickDiagramLanguage(language) {
+	if (!diagramMenu.value || diagramMenu.value.step !== "language") return;
+	diagramMenu.value = { ...diagramMenu.value, step: "template", language };
+	nextTick(() => {
+		const first = diagramMenuEl.value?.querySelector(".ns-diagram-menu-item");
+		first?.focus();
+	});
+}
+
+function backToDiagramLanguage() {
+	if (!diagramMenu.value) return;
+	diagramMenu.value = { ...diagramMenu.value, step: "language", language: "" };
+	nextTick(() => {
+		const first = diagramMenuEl.value?.querySelector("button");
+		first?.focus();
+	});
+}
+
+function pickDiagramTemplate(templateId) {
+	const ctx = diagramCtx;
+	const language = diagramMenu.value?.language;
+	diagramCtx = null;
+	diagramMenu.value = null;
+	if (!ctx || !language) return;
+	insertDiagram(ctx, language, templateId);
+}
+
+// TopBar 只绑定 pointerdown，键盘激活或程序化 click 时补一条 click 通道。
+function handleToolbarClick(event) {
+	const target = event.target;
+	if (!(target instanceof Element)) return;
+	const button = target.closest(".top-bar-item");
+	if (!button || diagramMenu.value) return;
+	const title = button.querySelector("svg title")?.textContent?.trim();
+	if (title !== "文本绘图" || !crepe) return;
+	openDiagramMenu(crepe.editor.ctx);
+}
+
+function handleDiagramMenuOutside(event) {
+	if (!diagramMenu.value) return;
+	const el = diagramMenuEl.value;
+	if (el && el.contains(event.target)) return;
+	diagramMenu.value = null;
+	diagramCtx = null;
+}
+
+// 主题切换后编辑态预览不会自动重跑，这里按文档顺序重新渲染可见绘图卡片。
+function refreshDiagramPreviews() {
+	if (!editorView || !ready || disposed) return;
+	const blocks = [];
+	editorView.state.doc.descendants((node) => {
+		if (node.type.name === "code_block" && isDiagramLanguage(node.attrs.language)) {
+			blocks.push({ language: node.attrs.language, source: node.textContent });
+		}
+	});
+	const panels = editorView.dom.querySelectorAll(".ns-diagram-card .preview-panel .preview");
+	blocks.forEach((block, index) => {
+		const panel = panels[index];
+		if (!panel) return;
+		renderDiagram(block.language, block.source)
+			.then((svg) => {
+				panel.innerHTML = svg || '<div class="ns-diagram-empty">输入语法后自动渲染</div>';
+			})
+			.catch(() => {
+				panel.innerHTML = '<div class="ns-diagram-error">渲染失败，请检查语法</div>';
+			});
+	});
+}
+
+function toggleCodeFullscreenAt(card) {
+	if (!editorView) return;
+	const inside = editorView.posAtDOM(card, 0);
+	const $pos = editorView.state.doc.resolve(inside);
+	let pos = null;
+	for (let depth = $pos.depth; depth > 0; depth -= 1) {
+		if ($pos.node(depth).type.name === "code_block") {
+			pos = $pos.before(depth);
+			break;
+		}
+	}
+	if (pos == null) return;
+	const current = codeFullscreenKey.getState(editorView.state)?.pos ?? null;
+	const next = current === pos ? null : pos;
+	const tr = editorView.state.tr.setMeta(codeFullscreenKey, next == null ? null : { pos: next });
+	if (next != null) tr.setSelection(TextSelection.create(tr.doc, next + 1));
+	editorView.dispatch(tr);
+	codeFullscreen.value = next != null;
+	scheduleDecorateCodeBlocks();
+	editorView.focus();
+}
+
+function codeBlockPosAt(card) {
+	if (!editorView) return null;
+	const inside = editorView.posAtDOM(card, 0);
+	const $pos = editorView.state.doc.resolve(inside);
+	for (let depth = $pos.depth; depth > 0; depth -= 1) {
+		if ($pos.node(depth).type.name === "code_block") return $pos.before(depth);
+	}
+	return null;
+}
+
+function cardLanguage(card) {
+	return card.querySelector(".language-button")?.firstChild?.textContent?.trim() || "";
+}
+
+function diagramNodeAt(card) {
+	try {
+		const pos = codeBlockPosAt(card);
+		if (!editorView || pos == null) return null;
+		return editorView.state.doc.nodeAt(pos);
+	} catch {
+		// 卡片在拖拽或装饰过程中被重建时忽略。
+		return null;
+	}
+}
+
+// 预览区宽度用 CSS 变量落到双列 grid，分隔线位置与之互补。
+function applyDiagramWidth(card, ratio) {
+	if (ratio === null || ratio === undefined) {
+		card.style.removeProperty("--ns-diagram-preview-size");
+		card.style.removeProperty("--ns-diagram-split-offset");
+		delete card.dataset.diagramWidth;
+		return;
+	}
+	const value = clampDiagramWidth(ratio);
+	card.style.setProperty("--ns-diagram-preview-size", `${(value * 100).toFixed(2)}%`);
+	card.style.setProperty("--ns-diagram-split-offset", `${((1 - value) * 100).toFixed(2)}%`);
+	card.dataset.diagramWidth = String(value);
+}
+
+function applyDiagramHeight(card, height) {
+	if (height === null || height === undefined) {
+		card.style.removeProperty("height");
+		card.classList.remove("ns-diagram-fixed-height");
+		delete card.dataset.diagramHeight;
+		return;
+	}
+	const value = Math.round(clampDiagramHeight(height));
+	card.style.height = `${value}px`;
+	card.classList.add("ns-diagram-fixed-height");
+	card.dataset.diagramHeight = String(value);
+}
+
+function writeCardDiagramLayout(card, patch) {
+	const node = diagramNodeAt(card);
+	if (!node) return;
+	writeDiagramLayout(node.attrs.language, node.textContent, patch);
+	card.dataset.diagramLayoutLang = String(node.attrs.language || "");
+	card.dataset.diagramLayoutApplied = "1";
+	card.dataset.diagramLayoutKey = diagramLayoutKey(node.attrs.language, node.textContent);
+}
+
+// 只在首次装饰或源码指纹变化时读取布局，避免同一内容重复应用覆盖拖拽结果。
+function applyDiagramLayout(card) {
+	const node = diagramNodeAt(card);
+	if (!node) return;
+	const language = String(node.attrs.language || "");
+	const key = diagramLayoutKey(language, node.textContent);
+	if (card.dataset.diagramLayoutApplied === "1" && card.dataset.diagramLayoutKey === key) return;
+	card.dataset.diagramLayoutApplied = "1";
+	card.dataset.diagramLayoutKey = key;
+	const layout = readDiagramLayout(language, node.textContent);
+	applyDiagramWidth(card, layout.width);
+	applyDiagramHeight(card, layout.height);
+}
+
+function mapPointerId(target, pointerId) {
+	try {
+		target.setPointerCapture?.(pointerId);
+	} catch {
+		// 指针已释放时忽略。
+	}
+}
+
+function releasePointerId(target, pointerId) {
+	try {
+		target.releasePointerCapture?.(pointerId);
+	} catch {
+		// 指针已释放时忽略。
+	}
+}
+
+// 双列时两侧各留 160px，容器过窄则退回 50%。
+function diagramWidthRatioAt(rect, clientX) {
+	if (rect.width < 320) return 0.5;
+	const minRatio = 160 / rect.width;
+	return Math.min(Math.max(clampDiagramWidth((rect.right - clientX) / rect.width), minRatio), 1 - minRatio);
+}
+
+function handleDiagramWidthMove(event) {
+	const drag = diagramWidthDrag;
+	if (!drag) return;
+	event.preventDefault();
+	drag.ratio = diagramWidthRatioAt(drag.rect, event.clientX);
+	applyDiagramWidth(drag.card, drag.ratio);
+}
+
+function endDiagramWidthDrag(event) {
+	const drag = diagramWidthDrag;
+	if (!drag) return;
+	const { target, card, ratio } = drag;
+	window.removeEventListener("pointermove", handleDiagramWidthMove);
+	window.removeEventListener("pointerup", endDiagramWidthDrag);
+	window.removeEventListener("pointercancel", endDiagramWidthDrag);
+	if (event.type === "pointerup") releasePointerId(target, event.pointerId);
+	document.body.classList.remove("ns-diagram-dragging", "ns-diagram-col-resize");
+	diagramWidthDrag = null;
+	if (event.type === "pointerup" && ratio !== null) writeCardDiagramLayout(card, { width: ratio });
+}
+
+function startDiagramWidthDrag(event, card) {
+	if (event.button !== 0) return;
+	event.stopPropagation();
+	const rect = card.getBoundingClientRect();
+	if (!rect.width) return;
+	const target = event.currentTarget;
+	diagramWidthDrag = { card, rect, ratio: null, target };
+	mapPointerId(target, event.pointerId);
+	window.addEventListener("pointermove", handleDiagramWidthMove);
+	window.addEventListener("pointerup", endDiagramWidthDrag);
+	window.addEventListener("pointercancel", endDiagramWidthDrag);
+	document.body.classList.add("ns-diagram-dragging", "ns-diagram-col-resize");
+}
+
+function handleDiagramHeightMove(event) {
+	const drag = diagramHeightDrag;
+	if (!drag) return;
+	event.preventDefault();
+	drag.height = Math.round(clampDiagramHeight(drag.startHeight + (event.clientY - drag.startY)));
+	applyDiagramHeight(drag.card, drag.height);
+}
+
+function endDiagramHeightDrag(event) {
+	const drag = diagramHeightDrag;
+	if (!drag) return;
+	const { target, card, height } = drag;
+	window.removeEventListener("pointermove", handleDiagramHeightMove);
+	window.removeEventListener("pointerup", endDiagramHeightDrag);
+	window.removeEventListener("pointercancel", endDiagramHeightDrag);
+	if (event.type === "pointerup") releasePointerId(target, event.pointerId);
+	document.body.classList.remove("ns-diagram-dragging", "ns-diagram-row-resize");
+	diagramHeightDrag = null;
+	if (event.type === "pointerup" && height !== null) writeCardDiagramLayout(card, { height });
+}
+
+function startDiagramHeightDrag(event, card) {
+	if (event.button !== 0) return;
+	event.stopPropagation();
+	const target = event.currentTarget;
+	diagramHeightDrag = { card, startY: event.clientY, startHeight: card.getBoundingClientRect().height, height: null, target };
+	mapPointerId(target, event.pointerId);
+	window.addEventListener("pointermove", handleDiagramHeightMove);
+	window.addEventListener("pointerup", endDiagramHeightDrag);
+	window.addEventListener("pointercancel", endDiagramHeightDrag);
+	document.body.classList.add("ns-diagram-dragging", "ns-diagram-row-resize");
+}
+
+function clearDiagramDragState() {
+	window.removeEventListener("pointermove", handleDiagramWidthMove);
+	window.removeEventListener("pointerup", endDiagramWidthDrag);
+	window.removeEventListener("pointercancel", endDiagramWidthDrag);
+	window.removeEventListener("pointermove", handleDiagramHeightMove);
+	window.removeEventListener("pointerup", endDiagramHeightDrag);
+	window.removeEventListener("pointercancel", endDiagramHeightDrag);
+	diagramWidthDrag = null;
+	diagramHeightDrag = null;
+	document.body.classList.remove("ns-diagram-dragging", "ns-diagram-col-resize", "ns-diagram-row-resize");
+}
+
+// 语言从绘图切回普通代码时清掉手柄与布局残留，避免绝对定位手柄变成普通 grid 子元素。
+function clearDiagramCardState(card) {
+	card.querySelectorAll(".ns-diagram-split, .ns-diagram-height").forEach((el) => el.remove());
+	card.classList.remove("ns-diagram-fixed-height");
+	card.style.removeProperty("height");
+	card.style.removeProperty("--ns-diagram-preview-size");
+	card.style.removeProperty("--ns-diagram-split-offset");
+	delete card.dataset.diagramLayoutApplied;
+	delete card.dataset.diagramLayoutLang;
+	delete card.dataset.diagramLayoutKey;
+	delete card.dataset.diagramWidth;
+	delete card.dataset.diagramHeight;
+}
+
+// 手柄只注入一次；重复 decorate 时命中已有节点，避免 MutationObserver 反复触发。
+function ensureDiagramResizers(card) {
+	if (!card.querySelector(".ns-diagram-split")) {
+		const split = document.createElement("div");
+		split.className = "ns-diagram-split";
+		split.tabIndex = 0;
+		split.setAttribute("role", "separator");
+		split.setAttribute("aria-orientation", "vertical");
+		split.setAttribute("aria-label", "调整代码区与预览区宽度");
+		const handle = document.createElement("span");
+		handle.className = "ns-diagram-split-handle";
+		handle.setAttribute("aria-hidden", "true");
+		split.appendChild(handle);
+		// pointerdown 不再 preventDefault，改由 mousedown 拦截，保留浏览器派发 dblclick。
+		split.addEventListener("mousedown", (event) => event.preventDefault());
+		split.addEventListener("pointerdown", (event) => startDiagramWidthDrag(event, card));
+		split.addEventListener("dblclick", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			applyDiagramWidth(card, 0.5);
+			writeCardDiagramLayout(card, { width: 0.5 });
+		});
+		card.appendChild(split);
+	}
+	if (!card.querySelector(".ns-diagram-height")) {
+		const height = document.createElement("div");
+		height.className = "ns-diagram-height";
+		height.tabIndex = 0;
+		height.setAttribute("role", "separator");
+		height.setAttribute("aria-orientation", "horizontal");
+		height.setAttribute("aria-label", "调整卡片高度");
+		height.addEventListener("mousedown", (event) => event.preventDefault());
+		height.addEventListener("pointerdown", (event) => startDiagramHeightDrag(event, card));
+		height.addEventListener("dblclick", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			applyDiagramHeight(card, null);
+			writeCardDiagramLayout(card, { height: null });
+		});
+		card.appendChild(height);
+	}
+}
+
+function updateDiagramLanguage(card, language) {
+	const pos = codeBlockPosAt(card);
+	if (!editorView || pos == null) return;
+	const node = editorView.state.doc.nodeAt(pos);
+	if (!node || node.attrs.language === language) return;
+	editorView.dispatch(editorView.state.tr.setNodeMarkup(pos, null, { ...node.attrs, language }));
+	editorView.focus();
+	scheduleDecorateCodeBlocks();
+}
+
+async function applyDiagramTemplate(card, templateId) {
+	const pos = codeBlockPosAt(card);
+	if (!editorView || pos == null) return;
+	const node = editorView.state.doc.nodeAt(pos);
+	if (!node) return;
+	const language = node.attrs.language;
+	const source = node.textContent;
+	const template = diagramTemplate(language, templateId);
+	if (!template) return;
+	// 内容为自定义且非空时二次确认；空内容或仍是内置模板时直接替换
+	if (source.trim() && !diagramTemplateId(language, source)) {
+		try {
+			await ElMessageBox.confirm("应用模板会覆盖当前内容，是否继续？", "应用模板", {
+				type: "warning",
+				confirmButtonText: "覆盖",
+				cancelButtonText: "取消",
+			});
+		} catch {
+			return;
+		}
+	}
+	if (!editorView) return;
+	const next = editorView.state.doc.nodeAt(pos);
+	if (!next) return;
+	editorView.dispatch(
+		editorView.state.tr.replaceWith(pos, pos + next.nodeSize, next.type.create({ ...next.attrs, language }, editorView.state.schema.text(template))),
+	);
+	editorView.focus();
+	scheduleDecorateCodeBlocks();
+}
+
+function cardMenuCoords(anchor) {
+	const rect = anchor.getBoundingClientRect();
+	const width = 240;
+	let x = Math.min(rect.left, window.innerWidth - width - 12);
+	x = Math.max(12, x);
+	return { x, y: rect.bottom + 6 };
+}
+
+function openCardLanguageMenu(card, anchor) {
+	cardMenu.value = { ...cardMenuCoords(anchor), kind: "language", language: cardLanguage(card), card };
+	nextTick(() => {
+		cardMenuEl.value?.querySelector("button")?.focus();
+	});
+}
+
+function openCardTemplateMenu(card, anchor) {
+	const language = cardLanguage(card);
+	const pos = codeBlockPosAt(card);
+	const node = editorView && pos != null ? editorView.state.doc.nodeAt(pos) : null;
+	const templateId = diagramTemplateId(language, node?.textContent || "");
+	cardMenu.value = { ...cardMenuCoords(anchor), kind: "template", language, card, templateId };
+	nextTick(() => {
+		cardMenuEl.value?.querySelector("button")?.focus();
+	});
+}
+
+function closeCardMenu() {
+	cardMenu.value = null;
+}
+
+function handleCardMenuOutside(event) {
+	if (!cardMenu.value) return;
+	const el = cardMenuEl.value;
+	if (el && el.contains(event.target)) return;
+	closeCardMenu();
+}
+
+function pickCardLanguage(language) {
+	const card = cardMenu.value?.card;
+	closeCardMenu();
+	if (!card) return;
+	updateDiagramLanguage(card, language);
+}
+
+function pickCardTemplate(templateId) {
+	const card = cardMenu.value?.card;
+	closeCardMenu();
+	if (!card) return;
+	applyDiagramTemplate(card, templateId);
+}
+
+// 全屏按钮图标跟随代码块的 code-block-fullscreen 状态切换，避免重复写入触发 MutationObserver。
+function syncCodeFullscreenButton(card, btn) {
+	const active = card.classList.contains("code-block-fullscreen");
+	const next = active ? "minimize" : "maximize";
+	if (btn.dataset.iconState === next) return;
+	btn.dataset.iconState = next;
+	btn.title = active ? "退出全屏" : "全屏";
+	btn.innerHTML = editorIconMarkup(next, 16);
+}
+
+// Crepe 代码块自带工具条，普通代码块补自动换行与全屏，绘图卡片再补语言、模板入口。
+function decorateCodeBlocks() {
+	if (!editorView) return;
+	editorView.dom.querySelectorAll(".milkdown-code-block").forEach((card) => {
+		const group = card.querySelector(".tools-button-group");
+		if (!group) return;
+		const isDiagram = card.classList.contains("ns-diagram-card");
+		let fullscreenBtn = group.querySelector(".ns-code-fullscreen");
+		if (!fullscreenBtn) {
+			fullscreenBtn = document.createElement("button");
+			fullscreenBtn.type = "button";
+			fullscreenBtn.className = "ns-code-fullscreen";
+			fullscreenBtn.title = "全屏";
+			fullscreenBtn.addEventListener("click", (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				toggleCodeFullscreenAt(card);
+			});
+			group.appendChild(fullscreenBtn);
+		}
+		syncCodeFullscreenButton(card, fullscreenBtn);
+		if (isDiagram) {
+			const tools = card.querySelector(".tools");
+			if (tools && !tools.querySelector(".ns-diagram-title")) {
+				const title = document.createElement("span");
+				title.className = "ns-diagram-title";
+				title.textContent = "文本绘图";
+				tools.insertBefore(title, tools.firstChild);
+			}
+			let langBtn = group.querySelector(".ns-diagram-lang");
+			if (!langBtn) {
+				langBtn = document.createElement("button");
+				langBtn.type = "button";
+				langBtn.className = "ns-diagram-lang";
+				langBtn.title = "选择绘图语言";
+				langBtn.innerHTML = '<span class="ns-diagram-dot"></span><span class="ns-diagram-lang-label"></span><span class="ns-diagram-caret" aria-hidden="true">' + editorIconMarkup("chevron-down", 12) + '</span>';
+				langBtn.addEventListener("click", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					openCardLanguageMenu(card, langBtn);
+				});
+			}
+			const language = cardLanguage(card);
+			const current = DIAGRAM_LANGUAGES.find((item) => item.aliases.includes(language.toLowerCase())) || DIAGRAM_LANGUAGES[0];
+			langBtn.querySelector(".ns-diagram-dot").style.background = current.color;
+			const labelEl = langBtn.querySelector(".ns-diagram-lang-label");
+			const label = diagramLabel(language);
+			// 仅在文案变化时写入，避免 MutationObserver 因无效重写再次触发。
+			if (labelEl.textContent !== label) labelEl.textContent = label;
+			let templateBtn = group.querySelector(".ns-diagram-template");
+			if (!templateBtn) {
+				templateBtn = document.createElement("button");
+				templateBtn.type = "button";
+				templateBtn.className = "ns-diagram-template";
+				templateBtn.title = "选择模板";
+				templateBtn.innerHTML = '模板<span class="ns-diagram-caret" aria-hidden="true">' + editorIconMarkup("chevron-down", 12) + '</span>';
+				templateBtn.addEventListener("click", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					openCardTemplateMenu(card, templateBtn);
+				});
+				group.appendChild(templateBtn);
+			}
+			if (group.firstChild !== langBtn) {
+				group.insertBefore(templateBtn, group.firstChild);
+				group.insertBefore(langBtn, templateBtn);
+			}
+			// 语言与模板之间补一条竖分隔线，仅在缺失时插入一次。
+			if (!group.querySelector(".ns-diagram-divider")) {
+				const divider = document.createElement("span");
+				divider.className = "ns-diagram-divider";
+				divider.setAttribute("aria-hidden", "true");
+				group.insertBefore(divider, templateBtn);
+			}
+			ensureDiagramResizers(card);
+			applyDiagramLayout(card);
+		} else {
+			clearDiagramCardState(card);
+			let wrapBtn = group.querySelector(".ns-code-wrap");
+			if (!wrapBtn) {
+				wrapBtn = document.createElement("button");
+				wrapBtn.type = "button";
+				wrapBtn.className = "ns-code-wrap";
+				wrapBtn.title = "自动换行";
+				wrapBtn.innerHTML = wrapIcon;
+				const initialView = EditorView.findFromDOM(card);
+				const initialWrapped = initialView ? initialView.contentDOM.classList.contains("cm-lineWrapping") : true;
+				wrapBtn.classList.toggle("active", initialWrapped);
+				wrapBtn.addEventListener("click", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					const view = EditorView.findFromDOM(card);
+					if (!view) return;
+					const wrapped = view.contentDOM.classList.contains("cm-lineWrapping");
+					view.dispatch({ effects: codeWrapCompartment.reconfigure(wrapped ? [] : EditorView.lineWrapping) });
+					wrapBtn.classList.toggle("active", !wrapped);
+				});
+				group.insertBefore(wrapBtn, fullscreenBtn);
+			}
+		}
+		if (group.lastChild !== fullscreenBtn) group.appendChild(fullscreenBtn);
+	});
+}
+
+function scheduleDecorateCodeBlocks() {
+	if (diagramDecorRaf != null) return;
+	diagramDecorRaf = requestAnimationFrame(() => {
+		diagramDecorRaf = null;
+		decorateCodeBlocks();
+	});
 }
 
 function insertMarkerBlock(ctx, marker, cursorBelow = false) {
@@ -544,43 +1298,137 @@ function resetImageSize() {
 	imagePosValue.value = "c";
 }
 
-function promptImageAlt() {
-	const current = imageMenu.value?.style?.alt || "";
-	const value = window.prompt("图片替代文本（Alt）（留空清除）", current);
-	if (value === null) return;
-	applyImageStylePatch({ alt: value.trim() || null });
+const IMAGE_TEXT_PANEL_TITLES = { alt: "图片替代文本（Alt）", link: "图片链接", caption: "图片图注" };
+
+const imagePanelStyle = computed(() => {
+	const menu = imageMenu.value;
+	if (!menu) return {};
+	const estimated = imagePanel.value === "text" ? 112 : imagePanel.value === "more" ? 420 : 210;
+	const below = menu.y + IMAGE_TOOLBAR_HEIGHT + 6;
+	const above = menu.y - estimated - 6;
+	const top = below + estimated > window.innerHeight ? Math.max(8, above) : below;
+	return { left: `${menu.centerX}px`, top: `${top}px` };
+});
+
+function handleImagePanelOutside(event) {
+	if (!imageMenu.value || !imagePanel.value) return;
+	const target = event.target;
+	if (target instanceof Element && target.closest(".ns-image-toolbar, .ns-image-panel")) return;
+	closeImagePanel();
 }
 
-function promptImageTitle() {
-	runImageCommand((view, node, pos) => {
-		const key = node.type.name === "image-block" ? "caption" : "title";
-		const value = window.prompt("图片图注（留空清除）", node.attrs[key] || "");
-		if (value === null) return;
-		commitImageNode(view, pos, { ...node.attrs, [key]: value.trim() });
+function toggleImagePanel(panel) {
+	imagePanel.value = imagePanel.value === panel ? "" : panel;
+	imageTextField.value = "";
+}
+
+function openImageTextPanel(field) {
+	const menu = imageMenu.value;
+	if (!menu) return;
+	imagePanel.value = "text";
+	imageTextField.value = field;
+	if (field === "alt") imageTextValue.value = menu.alt || "";
+	else if (field === "link") imageTextValue.value = menu.style?.link || "";
+	else imageTextValue.value = menu.title || "";
+	nextTick(() => {
+		imageTextInput.value?.focus();
+		imageTextInput.value?.select();
 	});
 }
 
-function promptImageLink() {
-	const current = imageMenu.value?.style?.link || "";
-	const value = window.prompt("图片链接（留空清除）", current);
-	if (value === null) return;
-	applyImageStylePatch({ link: value.trim() || null });
+function closeImagePanel() {
+	imagePanel.value = "";
+	imageTextField.value = "";
+	imageTextValue.value = "";
+}
+
+function submitImageText() {
+	const field = imageTextField.value;
+	const value = imageTextValue.value.trim();
+	if (field === "alt") applyImageStylePatch({ alt: value || null });
+	else if (field === "link") applyImageStylePatch({ link: value || null });
+	else if (field === "caption") {
+		runImageCommand((view, node, pos) => {
+			const key = node.type.name === "image-block" ? "caption" : "title";
+			commitImageNode(view, pos, { ...node.attrs, [key]: value });
+		});
+	}
+	closeImagePanel();
+	editorView?.focus();
+}
+
+function deleteImage() {
+	const pos = imageMenu.value?.pos;
+	if (pos == null) return;
+	runImageCommand((view, node, nodePos) => {
+		const tr = view.state.tr.delete(nodePos, nodePos + node.nodeSize);
+		const target = Math.max(1, Math.min(nodePos, tr.doc.content.size));
+		tr.setSelection(TextSelection.near(tr.doc.resolve(target), -1));
+		view.dispatch(tr);
+		clearImageMenu();
+		view.focus();
+	}, pos);
+}
+
+function imageExitSelection(doc, pos) {
+	const $target = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)));
+	return TextSelection.findFrom($target, 1, true) || TextSelection.findFrom($target, -1, true) || NodeSelection.create(doc, 0);
+}
+
+function deselectImage() {
+	runImageCommand((view, node, pos) => {
+		const tr = view.state.tr;
+		tr.setSelection(imageExitSelection(tr.doc, pos + node.nodeSize));
+		clearImageMenu();
+		view.dispatch(tr);
+		view.focus();
+	});
+}
+
+async function downloadImage() {
+	const src = parseImageStyle(imageMenu.value?.src || "").base;
+	if (!src) return;
+	const name = imageFileName(src) || "image";
+	try {
+		const response = await fetch(src);
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		const blob = await response.blob();
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = name;
+		link.click();
+		setTimeout(() => URL.revokeObjectURL(url), 0);
+	} catch {
+		window.open(src, "_blank", "noopener");
+	}
 }
 
 function replaceImage() {
 	const menu = imageMenu.value;
-	if (!menu || typeof props.uploadImage !== "function") return;
+	if (!menu || imageReplaceUploading || typeof props.uploadImage !== "function") return;
 	const input = document.createElement("input");
 	input.type = "file";
 	input.accept = "image/*";
 	input.addEventListener("change", async () => {
 		const file = input.files?.[0];
 		if (!file) return;
-		const result = await props.uploadImage(file).catch(() => null);
-		if (!result?.url || disposed) return;
-		const oldStyle = parseImageStyle(menu.src).style;
-		const nextSrc = withImageStyle(result.url, oldStyle);
-		runImageCommand((view, node, pos) => commitImageNode(view, pos, { ...node.attrs, src: nextSrc }), menu.pos);
+		imageReplaceUploading = true;
+		imageUpload.value = { x: menu.centerX, y: menu.bottom + 8, text: "正在替换图片…" };
+		try {
+			const url = await props.uploadImage(file).catch(() => null);
+			if (disposed) return;
+			if (typeof url !== "string" || !url) {
+				ElMessage.error("图片替换失败");
+				return;
+			}
+			const oldStyle = parseImageStyle(menu.src).style;
+			const nextSrc = withImageStyle(url, oldStyle);
+			runImageCommand((view, node, pos) => commitImageNode(view, pos, { ...node.attrs, src: nextSrc }), menu.pos);
+		} finally {
+			imageReplaceUploading = false;
+			imageUpload.value = null;
+		}
 	});
 	input.click();
 }
@@ -603,10 +1451,12 @@ function refreshImageMenuPosition() {
 		return;
 	}
 	const rect = imageDomRect(el);
+	const above = rect.top - IMAGE_TOOLBAR_HEIGHT - 8;
 	imageMenu.value = {
 		...imageMenu.value,
 		x: rect.left,
-		y: rect.bottom + 8,
+		y: above < 8 ? rect.bottom + 8 : above,
+		centerX: rect.left + rect.width / 2,
 		width: rect.width,
 		height: rect.height,
 		top: rect.top,
@@ -636,6 +1486,7 @@ function handleImageResizeMove(event) {
 	const px = Math.min(contentWidth, Math.max(48, startWidth + delta));
 	const percent = Math.min(100, Math.max(1, Math.round((px / contentWidth) * 100)));
 	imageResize.pending = percent;
+	imageResizeHint.value = { percent, px: Math.round((contentWidth * percent) / 100) };
 	if (imageResize.raf) return;
 	imageResize.raf = requestAnimationFrame(() => {
 		if (!imageResize) return;
@@ -653,6 +1504,7 @@ function handleImageResizeEnd() {
 	const pending = imageResize.pending;
 	const { pos } = imageResize;
 	imageResize = null;
+	imageResizeHint.value = null;
 	if (pending != null) applyImageWidthPercent(pending, pos);
 }
 
@@ -674,8 +1526,8 @@ function startImageResize(event, corner) {
 	window.addEventListener("pointerup", handleImageResizeEnd);
 }
 
-function insertSlashFiles(ctx, accept, multiple) {
-	ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+function insertSlashFiles(ctx, accept, multiple, clearCurrent = true) {
+	if (clearCurrent) ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
 	if (slashUploading || disposed || typeof props.uploadFile !== "function") return;
 	const input = document.createElement("input");
 	input.type = "file";
@@ -704,8 +1556,8 @@ function slashMenuCoords(ctx) {
 	return { x: coords.left, y: coords.bottom + 6 };
 }
 
-function openEmojiPicker(ctx) {
-	ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+function openEmojiPicker(ctx, clearCurrent = true) {
+	if (clearCurrent) ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
 	statusMenu.value = null;
 	emojiMenu.value = slashMenuCoords(ctx);
 }
@@ -743,14 +1595,18 @@ const slashActions = {
 		ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
 		emit("request-attachment");
 	},
-	plantuml: (ctx) => insertPlantUml(ctx),
+	plantuml: (ctx) => openDiagramMenu(ctx, true),
+	diagram: (ctx) => openDiagramMenu(ctx, true),
 	alert: (ctx) => insertMarkerBlock(ctx, "[!NOTE] ", true),
 	collapse: (ctx) => insertMarkerBlock(ctx, COLLAPSE_MARKER + " "),
 	file: (ctx) => insertSlashFiles(ctx, "", true),
 	audio: (ctx) => insertSlashFiles(ctx, "audio/*", false),
 	video: (ctx) => insertSlashFiles(ctx, "video/*", false),
 	emoji: (ctx) => openEmojiPicker(ctx),
-	date: () => insertMarkdown(formatDateText(new Date())),
+	date: (ctx) => {
+		ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+		insertMarkdown(formatDateText(new Date()));
+	},
 	status: (ctx) => openStatusMenu(ctx),
 };
 
@@ -828,9 +1684,22 @@ function imageBlockConfig() {
 		inlineConfirmButton: "确认",
 		maxWidth: 1600,
 		maxHeight: 1600,
+		onImageLoadError: handleImageLoadError,
 	};
 	if (typeof props.uploadImage === "function") config.onUpload = (file) => props.uploadImage(file);
 	return config;
+}
+
+function handleImageLoadError(event) {
+	const img = event?.target;
+	if (!(img instanceof HTMLImageElement)) return;
+	img.dataset.nsImgError = "1";
+}
+
+function handleImageLoad(event) {
+	const img = event?.target;
+	if (!(img instanceof HTMLImageElement)) return;
+	delete img.dataset.nsImgError;
 }
 
 async function handleFiles(fileList, event) {
@@ -850,11 +1719,83 @@ async function handleFiles(fileList, event) {
 	}
 }
 
+function imageFilesOf(fileList) {
+	return Array.from(fileList ?? []).filter((file) => file.type.startsWith("image/"));
+}
+
+function imageInsertPos(view, pos) {
+	const target = Math.max(1, Math.min(pos, view.state.doc.content.size));
+	const resolved = view.state.doc.resolve(target);
+	return resolved.depth ? resolved.after(1) : target;
+}
+
+async function uploadImagesAt(files, insertPos, hintPoint) {
+	if (!files.length || imageUploadBusy || disposed || typeof props.uploadImage !== "function") return;
+	imageUploadBusy = true;
+	imageUpload.value = { x: hintPoint.x, y: hintPoint.y, text: `正在上传图片 (1/${files.length})…` };
+	let cursor = insertPos;
+	try {
+		for (let index = 0; index < files.length; index += 1) {
+			const file = files[index];
+			imageUpload.value = { x: hintPoint.x, y: hintPoint.y, text: `正在上传图片 (${index + 1}/${files.length})…` };
+			const url = await props.uploadImage(file).catch(() => null);
+			if (disposed) return;
+			if (typeof url !== "string" || !url) {
+				ElMessage.error(`图片上传失败：${file.name || "未命名图片"}`);
+				continue;
+			}
+			let inserted = false;
+			if (crepe && ready) {
+				crepe.editor.action((ctx) => {
+					const view = ctx.get(editorViewCtx);
+					const nodeType = view.state.schema.nodes["image-block"];
+					if (!nodeType) return;
+					const pos = imageInsertPos(view, cursor);
+					const node = nodeType.create({ src: url, caption: "", ratio: 1 });
+					try {
+						const tr = view.state.tr.insert(pos, node);
+						tr.setSelection(NodeSelection.create(tr.doc, pos));
+						view.dispatch(tr.scrollIntoView());
+						cursor = pos + node.nodeSize;
+						inserted = true;
+					} catch {
+						inserted = false;
+					}
+				});
+			}
+			if (!inserted) insertMarkdown(`![${sanitizeLabel(file.name || "图片")}](${url})\n`);
+		}
+		if (crepe && ready) crepe.editor.action((ctx) => ctx.get(editorViewCtx).focus());
+	} finally {
+		imageUploadBusy = false;
+		imageUpload.value = null;
+	}
+}
+
 function handlePaste(event) {
+	const images = imageFilesOf(event.clipboardData?.files);
+	if (images.length) {
+		event.preventDefault();
+		event.stopPropagation();
+		const pos = editorView ? editorView.state.selection.from : 0;
+		let point = { x: window.innerWidth / 2, y: 80 };
+		if (editorView) {
+			const coords = editorView.coordsAtPos(Math.max(1, Math.min(pos, editorView.state.doc.content.size)));
+			point = { x: coords.left, y: coords.bottom + 8 };
+		}
+		void uploadImagesAt(images, pos, point);
+	}
 	void handleFiles(event.clipboardData?.files, event);
 }
 
 function handleDrop(event) {
+	const images = imageFilesOf(event.dataTransfer?.files);
+	if (images.length) {
+		event.preventDefault();
+		event.stopPropagation();
+		const pos = editorView?.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? editorView?.state.selection.from ?? 0;
+		void uploadImagesAt(images, pos, { x: event.clientX, y: event.clientY });
+	}
 	void handleFiles(event.dataTransfer?.files, event);
 }
 
@@ -916,6 +1857,7 @@ function focusStart() {
 
 function toggleCodeFullscreen() {
 	if (!crepe || !ready || disposed) return false;
+	if (tableFullscreenPos.value != null) exitTableFullscreen();
 	const handled = crepe.editor.action((ctx) => {
 		const view = ctx.get(editorViewCtx);
 		const { state } = view;
@@ -932,6 +1874,7 @@ function toggleCodeFullscreen() {
 		const next = current === pos ? null : pos;
 		view.dispatch(state.tr.setMeta(codeFullscreenKey, next == null ? null : { pos: next }));
 		codeFullscreen.value = codeFullscreenKey.getState(view.state)?.pos != null;
+		scheduleDecorateCodeBlocks();
 		view.focus();
 		return true;
 	});
@@ -944,6 +1887,7 @@ function exitCodeFullscreen() {
 	crepe.editor.action((ctx) => {
 		const view = ctx.get(editorViewCtx);
 		view.dispatch(view.state.tr.setMeta(codeFullscreenKey, null));
+		scheduleDecorateCodeBlocks();
 		view.focus();
 	});
 }
@@ -954,6 +1898,23 @@ function handleWindowKeydown(event) {
 		closeImageLightbox();
 		return;
 	}
+	if (imagePanel.value) {
+		closeImagePanel();
+		return;
+	}
+	if (imageResize) {
+		handleImageResizeEnd();
+		return;
+	}
+	if (diagramMenu.value) {
+		diagramMenu.value = null;
+		diagramCtx = null;
+		return;
+	}
+	if (cardMenu.value) {
+		cardMenu.value = null;
+		return;
+	}
 	if (emojiMenu.value) {
 		emojiMenu.value = null;
 		return;
@@ -962,25 +1923,74 @@ function handleWindowKeydown(event) {
 		statusMenu.value = null;
 		return;
 	}
-	if (!codeFullscreen.value) return;
-	exitCodeFullscreen();
+	if (tableFullscreenPos.value != null) {
+		exitTableFullscreen();
+		return;
+	}
+	if (codeFullscreen.value) {
+		exitCodeFullscreen();
+		return;
+	}
+	if (imageMenu.value) deselectImage();
 }
 
 function blockAtCoords(coords) {
 	if (!editorView) return null;
+	const doc = editorView.state.doc;
+	// 按块的渲染区域定位：图片、表格、代码块等节点视图用 posAtCoords 会落到块边界
+	for (const el of editorView.dom.children) {
+		const rect = el.getBoundingClientRect();
+		if (coords.top < rect.top || coords.top > rect.bottom) continue;
+		const raw = editorView.posAtDOM(el, 0);
+		const $raw = doc.resolve(raw);
+		const pos = $raw.depth >= 1 ? $raw.before(1) : $raw.pos;
+		const node = doc.nodeAt(pos);
+		if (node) return { pos, node };
+	}
 	const hit = editorView.posAtCoords(coords);
 	if (!hit) return null;
-	const $pos = editorView.state.doc.resolve(hit.pos);
-	if ($pos.depth < 1) return null;
-	const pos = $pos.before(1);
-	const node = editorView.state.doc.nodeAt(pos);
+	const $pos = doc.resolve(hit.pos);
+	let pos = $pos.pos;
+	if ($pos.depth >= 1) {
+		pos = $pos.before(1);
+	} else if ($pos.nodeAfter) {
+		pos = $pos.pos;
+	} else if ($pos.nodeBefore) {
+		pos = $pos.pos - $pos.nodeBefore.nodeSize;
+	} else {
+		return null;
+	}
+	const node = doc.nodeAt(pos);
 	if (!node) return null;
 	return { pos, node };
 }
 
+function topLevelIndexAt(doc, pos) {
+	let index = -1;
+	doc.forEach((child, offset, i) => {
+		if (offset === pos) index = i;
+	});
+	return index;
+}
+
+function blockFromDomNode(target) {
+	if (!editorView || !(target instanceof Element)) return null;
+	const root = editorView.dom;
+	if (target === root || !root.contains(target)) return null;
+	let el = target;
+	while (el.parentElement && el.parentElement !== root) el = el.parentElement;
+	if (el.parentElement !== root) return null;
+	const doc = editorView.state.doc;
+	const $pos = doc.resolve(editorView.posAtDOM(el, 0));
+	const pos = $pos.depth >= 1 ? $pos.before(1) : $pos.pos;
+	const node = doc.nodeAt(pos);
+	return node ? { pos, node } : null;
+}
+
 function handleProseMouseMove(event) {
-	const block = blockAtCoords({ left: event.clientX, top: event.clientY });
+	const block = blockFromDomNode(event.target);
 	if (block) hoveredBlock = block;
+	updateTableEdge(event);
 }
 
 function handleHandlePointerDown(event) {
@@ -1003,7 +2013,7 @@ function handleHandlePointerUp(event) {
 function buildBlockMenuItems(block) {
 	const doc = editorView.state.doc;
 	const isConvertible = block.node.type.name === "paragraph" || block.node.type.name === "heading";
-	const index = doc.content.findIndex(block.pos).index;
+	const index = topLevelIndexAt(doc, block.pos);
 	const items = headingOptions.map((option) => ({
 		command: option.level ? `heading-${option.level}` : "paragraph",
 		label: option.label,
@@ -1014,7 +2024,7 @@ function buildBlockMenuItems(block) {
 	items.push({ command: "copy-block", label: "复制块", icon: CopyDocument, divided: true });
 	items.push({ command: "move-up", label: "上移", icon: Top, disabled: index <= 0 });
 	items.push({ command: "move-down", label: "下移", icon: Bottom, disabled: index < 0 || index >= doc.childCount - 1 });
-	items.push({ command: "delete-block", label: "删除块", icon: Delete, danger: true, disabled: doc.childCount <= 1 });
+	items.push({ command: "delete-block", label: "删除块", icon: Delete, danger: true });
 	return items;
 }
 
@@ -1051,14 +2061,22 @@ function handleBlockMenuSelect(command) {
 			return;
 		}
 		if (command === "delete-block") {
-			if (state.doc.childCount > 1) view.dispatch(state.tr.delete(pos, pos + node.nodeSize).scrollIntoView());
+			let tr = null;
+			if (state.doc.childCount <= 1) {
+				// 仅剩一个块时不能留下空文档，替换为空段落
+				tr = state.tr.replaceWith(0, state.doc.content.size, paragraphSchema.type(ctx).create());
+				tr.setSelection(TextSelection.near(tr.doc.resolve(1), 1));
+			} else {
+				tr = state.tr.delete(pos, pos + node.nodeSize);
+			}
+			view.dispatch(tr.scrollIntoView());
 			view.focus();
 			return;
 		}
 		if (command === "move-up" || command === "move-down") {
 			const blocks = [];
 			state.doc.forEach((child) => blocks.push(child));
-			const index = state.doc.content.findIndex(pos).index;
+			const index = topLevelIndexAt(state.doc, pos);
 			let tr = null;
 			let target = 0;
 			if (command === "move-up" && index > 0) {
@@ -1095,10 +2113,376 @@ function isConvertCommand(command) {
 	return command === "paragraph" || command === "quote" || command.startsWith("heading-");
 }
 
+function tableHeaderMode(info) {
+	const headerRow = info.table?.firstChild?.type.name === "table_header_row";
+	if (headerRow) return info.headerColumn ? "row-column" : "row";
+	return info.headerColumn ? "column" : "none";
+}
+
+function tableBlockDom(info) {
+	if (!editorView || info.tablePos == null) return null;
+	const dom = editorView.nodeDOM(info.tablePos);
+	return dom instanceof Element ? dom : null;
+}
+
+function buildTableToolbarState(info) {
+	const { state } = editorView;
+	return {
+		...info,
+		headerMode: tableHeaderMode(info),
+		canMerge: canMergeCells(state),
+		canSplit: canSplitCell(state),
+		hasContent: tableCommands.hasSelectedCellContent(editorView),
+	};
+}
+
+function clampTableToolbarPosition(centerX, top) {
+	const half = (tableToolbarWidth || 320) / 2;
+	const minLeft = 8 + half;
+	const maxLeft = Math.max(minLeft, window.innerWidth - 8 - half);
+	return {
+		left: Math.round(Math.min(Math.max(centerX, minLeft), maxLeft)),
+		top: Math.round(Math.max(8, Math.min(top, window.innerHeight - tableToolbarHeight - 8))),
+	};
+}
+
+function measureTableToolbar() {
+	const el = tableToolbarRef.value?.$el;
+	if (!(el instanceof HTMLElement)) return false;
+	const width = el.offsetWidth;
+	const height = el.offsetHeight;
+	let changed = false;
+	if (width && width !== tableToolbarWidth) {
+		tableToolbarWidth = width;
+		changed = true;
+	}
+	if (height && height !== tableToolbarHeight) {
+		tableToolbarHeight = height;
+		changed = true;
+	}
+	return changed;
+}
+
+function updateTableToolbar() {
+	tableToolbarRaf = null;
+	if (disposed || !ready || !editorView) return;
+	const info = readTableState(editorView.state);
+	if (!info.inTable) {
+		tableToolbarState.value = null;
+		tableToolbarDismissedPos = null;
+		return;
+	}
+	// 光标移到另一张表格时退出全屏，避免固定层停留在旧表格上。
+	if (tableFullscreenPos.value != null && tableFullscreenPos.value !== info.tablePos) clearTableFullscreen();
+	if (tableToolbarDismissedPos === info.tablePos) {
+		tableToolbarState.value = null;
+		return;
+	}
+	tableToolbarState.value = buildTableToolbarState(info);
+	// 全屏时工具条固定在表格顶部，不随内容滚动重定位。
+	if (tableFullscreenPos.value != null) return;
+	const dom = tableBlockDom(info);
+	if (!dom) {
+		tableToolbarState.value = null;
+		return;
+	}
+	const rect = dom.getBoundingClientRect();
+	if (rect.bottom < 0 || rect.top > window.innerHeight) {
+		tableToolbarState.value = null;
+		return;
+	}
+	// 上方留给列控制器 26px 高度与 8px 间距，避免与工具条重叠。
+	const above = rect.top - tableToolbarHeight - 34;
+	tableToolbarPosition.value = clampTableToolbarPosition(rect.left + rect.width / 2, above < 8 ? rect.bottom + 8 : above);
+	// 渲染后量取真实宽高（换行会改变高度），尺寸变化时重新钳制；稳定后不再调度。
+	void nextTick(() => {
+		if (disposed || !measureTableToolbar()) return;
+		scheduleTableToolbarUpdate();
+	});
+}
+
+function scheduleTableToolbarUpdate() {
+	if (disposed || tableToolbarRaf != null) return;
+	tableToolbarRaf = requestAnimationFrame(() => updateTableToolbar());
+}
+
+function dismissTableToolbar() {
+	if (tableToolbarState.value) tableToolbarDismissedPos = tableToolbarState.value.tablePos;
+	tableToolbarState.value = null;
+}
+
+function clearTableFullscreen() {
+	if (tableFullscreenEl) tableFullscreenEl.classList.remove("ns-table-fullscreen");
+	tableFullscreenEl = null;
+	tableFullscreenPos.value = null;
+}
+
+function applyTableFullscreenClass(pos) {
+	clearTableFullscreen();
+	if (!editorView) return;
+	const dom = editorView.nodeDOM(pos);
+	if (!(dom instanceof Element)) return;
+	dom.classList.add("ns-table-fullscreen");
+	tableFullscreenEl = dom;
+	tableFullscreenPos.value = pos;
+}
+
+function exitTableFullscreen() {
+	if (tableFullscreenPos.value == null) return;
+	clearTableFullscreen();
+	tableToolbarDismissedPos = null;
+	tableToolbarPosition.value = clampTableToolbarPosition(window.innerWidth / 2, 8);
+	scheduleTableToolbarUpdate();
+	editorView?.focus();
+}
+
+function toggleTableFullscreen() {
+	if (!editorView || disposed) return false;
+	const info = readTableState(editorView.state);
+	if (!info.inTable) return false;
+	if (tableFullscreenPos.value === info.tablePos) {
+		exitTableFullscreen();
+		return true;
+	}
+	if (codeFullscreen.value) exitCodeFullscreen();
+	applyTableFullscreenClass(info.tablePos);
+	tableToolbarDismissedPos = null;
+	tableToolbarPosition.value = clampTableToolbarPosition(window.innerWidth / 2, 8);
+	tableToolbarState.value = buildTableToolbarState(info);
+	editorView.focus();
+	return true;
+}
+
+const TABLE_BACKGROUND_ITEMS = [
+	{ command: "cell-bg:none", label: "底色：无", icon: Brush },
+	{ command: "cell-bg:#f5f5f5", label: "底色：浅灰", icon: Brush },
+	{ command: "cell-bg:#f3faf5", label: "底色：浅绿", icon: Brush },
+	{ command: "cell-bg:#f2f7ff", label: "底色：浅蓝", icon: Brush },
+	{ command: "cell-bg:#fffbe6", label: "底色：浅黄", icon: Brush },
+	{ command: "cell-bg:#fff2f0", label: "底色：浅红", icon: Brush },
+];
+
+function buildTableMenuItems() {
+	if (!editorView) return [];
+	const state = editorView.state;
+	const info = readTableState(state);
+	if (!info.inTable) return [];
+	const canDeleteRow = info.rowCount > 1;
+	const canDeleteColumn = info.columnCount > 1;
+	const hasContent = tableCommands.hasSelectedCellContent(editorView);
+	const items = [
+		{ command: "row-above", label: "在上方插入行", icon: Top },
+		{ command: "row-below", label: "在下方插入行", icon: Bottom },
+		{ command: "col-left", label: "在左侧插入列", icon: DArrowLeft, divided: true },
+		{ command: "col-right", label: "在右侧插入列", icon: DArrowRight },
+		{ command: "merge-cells", label: "合并单元格", icon: Connection, divided: true, disabled: !canMergeCells(state) },
+		{ command: "split-cells", label: "取消合并", icon: ScaleToOriginal, disabled: !canSplitCell(state) },
+	];
+	TABLE_BACKGROUND_ITEMS.forEach((item, index) => {
+		items.push(index === 0 ? { ...item, divided: true } : item);
+	});
+	items.push({ command: "cell-align:left", label: "左对齐", icon: Back, divided: true });
+	items.push({ command: "cell-align:center", label: "居中", icon: Aim });
+	items.push({ command: "cell-align:right", label: "右对齐", icon: Right });
+	items.push({ command: "cell-align:top", label: "顶端对齐", icon: Top, divided: true });
+	items.push({ command: "cell-align:middle", label: "垂直居中", icon: Aim });
+	items.push({ command: "cell-align:bottom", label: "底端对齐", icon: Bottom });
+	items.push({ command: "clear-cells", label: "清除内容", icon: Remove, divided: true, disabled: !hasContent });
+	items.push({ command: "clear-table-format", label: "清除表格样式", icon: Brush });
+	items.push({ command: "toggle-fullscreen", label: tableFullscreenPos.value === info.tablePos ? "退出全屏" : "全屏", icon: FullScreen });
+	items.push({ command: "delete-row", label: "删除行", icon: Delete, divided: true, danger: true, disabled: !canDeleteRow });
+	items.push({ command: "delete-column", label: "删除列", icon: Delete, danger: true, disabled: !canDeleteColumn });
+	items.push({ command: "delete-table", label: "删除表格", icon: Delete, danger: true });
+	return items;
+}
+
+function isPosInSelectedCells(selection, pos) {
+	if (!(selection instanceof CellSelection)) return false;
+	let inside = false;
+	selection.forEachCell((node, cellPos) => {
+		if (pos >= cellPos && pos <= cellPos + node.nodeSize) inside = true;
+	});
+	return inside;
+}
+
+function handleTableContextMenu(event) {
+	if (!editorView || disposed) return;
+	const target = event.target instanceof Element ? event.target.closest("th, td") : null;
+	if (!target || !target.closest(".milkdown-table-block")) return;
+	event.preventDefault();
+	const coords = editorView.posAtCoords({ left: event.clientX, top: event.clientY });
+	if (!coords) return;
+	const { state } = editorView;
+	if (!isPosInSelectedCells(state.selection, coords.pos)) {
+		let next = null;
+		try {
+			next = TextSelection.create(state.doc, coords.pos);
+		} catch {
+			next = TextSelection.near(state.doc.resolve(coords.pos), 1);
+		}
+		if (next) editorView.dispatch(state.tr.setSelection(next));
+	}
+	if (!readTableState(editorView.state).inTable) return;
+	menuSeq += 1;
+	tableMenu.value = { id: menuSeq, x: event.clientX, y: event.clientY, items: buildTableMenuItems() };
+}
+
+function handleTableMenuSelect(command) {
+	tableMenu.value = null;
+	runTableCommand(command);
+}
+
+/** 右键菜单与悬浮工具条共用的表格命令入口。 */
+function runTableCommand(command) {
+	if (!editorView || disposed) return false;
+	const view = editorView;
+	const info = readTableState(view.state);
+	if (!info.inTable) return false;
+	let handled = false;
+	if (command === "row-above") handled = tableCommands.insertRowAbove(view);
+	else if (command === "row-below") handled = tableCommands.insertRowBelow(view);
+	else if (command === "col-left") handled = tableCommands.insertColumnLeft(view);
+	else if (command === "col-right") handled = tableCommands.insertColumnRight(view);
+	else if (command === "merge-cells") handled = tableCommands.mergeCells(view);
+	else if (command === "split-cells") handled = tableCommands.splitCell(view);
+	else if (command === "clear-cells") handled = tableCommands.clearCellContents(view);
+	else if (command === "clear-table-format") handled = tableCommands.clearTableFormat(view);
+	else if (command === "delete-row") handled = tableCommands.deleteRow(view);
+	else if (command === "delete-column") handled = tableCommands.deleteColumn(view);
+	else if (command === "delete-table") handled = tableCommands.deleteTable(view);
+	else if (command === "toggle-border") handled = tableCommands.setTableBorderless(view, !info.borderless);
+	else if (command === "toggle-fullscreen") return toggleTableFullscreen();
+	else if (command.startsWith("header-mode:")) handled = tableCommands.setHeaderMode(view, command.slice("header-mode:".length));
+	else if (command.startsWith("color-scheme:")) handled = tableCommands.setTableColorScheme(view, command.slice("color-scheme:".length));
+	else if (command.startsWith("cell-bg:")) {
+		const value = command.slice("cell-bg:".length);
+		handled = tableCommands.setCellBackground(view, value === "none" ? null : value);
+	} else if (command.startsWith("cell-align:")) {
+		const value = command.slice("cell-align:".length);
+		handled = value === "top" || value === "middle" || value === "bottom" ? tableCommands.setCellVerticalAlign(view, value) : tableCommands.setCellTextAlign(view, value);
+	} else if (command.startsWith("width-mode:")) {
+		handled = tableCommands.setTableWidthMode(view, command.slice("width-mode:".length));
+	}
+	view.focus();
+	scheduleTableToolbarUpdate();
+	return handled;
+}
+
+function tableEdgeColumnCount(table) {
+	let count = 0;
+	Array.from(table.rows).forEach((row) => {
+		let total = 0;
+		Array.from(row.cells).forEach((cell) => {
+			total += cell.colSpan || 1;
+		});
+		if (total > count) count = total;
+	});
+	return count;
+}
+
+function scheduleHideTableEdge() {
+	if (tableEdgeHideTimer != null) return;
+	tableEdgeHideTimer = window.setTimeout(() => {
+		tableEdgeHideTimer = null;
+		tableEdgeCell = null;
+		tableEdge.value = null;
+	}, 140);
+}
+
+function cancelTableEdgeHide() {
+	if (tableEdgeHideTimer == null) return;
+	window.clearTimeout(tableEdgeHideTimer);
+	tableEdgeHideTimer = null;
+}
+
+function hideTableEdge() {
+	cancelTableEdgeHide();
+	if (tableEdgeRaf != null) cancelAnimationFrame(tableEdgeRaf);
+	tableEdgeRaf = null;
+	tableEdgeCell = null;
+	tableEdge.value = null;
+}
+
+/** 鼠标在单元格上移动时，按行列矩形给出行/列边缘控制器。 */
+function updateTableEdge(event) {
+	if (disposed || !editorView || !proseEl) return;
+	const cell = event.target instanceof Element ? event.target.closest("td, th") : null;
+	if (!cell || !proseEl.contains(cell)) {
+		tableEdgeCell = null;
+		if (tableEdgeRaf != null) cancelAnimationFrame(tableEdgeRaf);
+		tableEdgeRaf = null;
+		scheduleHideTableEdge();
+		return;
+	}
+	cancelTableEdgeHide();
+	tableEdgeCell = cell;
+	if (tableEdgeRaf != null) return;
+	tableEdgeRaf = requestAnimationFrame(() => {
+		tableEdgeRaf = null;
+		applyTableEdge();
+	});
+}
+
+function applyTableEdge() {
+	if (disposed || !editorView) return;
+	const cell = tableEdgeCell;
+	const table = cell && cell.isConnected ? cell.closest("table") : null;
+	if (!table || !cell.parentElement) {
+		scheduleHideTableEdge();
+		return;
+	}
+	const tableRect = table.getBoundingClientRect();
+	if (!tableRect.width || !tableRect.height) {
+		scheduleHideTableEdge();
+		return;
+	}
+	const cellRect = cell.getBoundingClientRect();
+	const rowRect = cell.parentElement.getBoundingClientRect();
+	const next = {
+		pos: editorView.posAtDOM(cell, 0),
+		row: {
+			left: Math.round(tableRect.left - 6),
+			top: Math.round(rowRect.top + rowRect.height / 2),
+			canDelete: table.rows.length > 1,
+		},
+		column: {
+			left: Math.round(cellRect.left + cellRect.width / 2),
+			top: Math.round(tableRect.top - 6),
+			canDelete: tableEdgeColumnCount(table) > 1,
+		},
+	};
+	const prev = tableEdge.value;
+	if (
+		prev &&
+		prev.pos === next.pos &&
+		prev.row.left === next.row.left &&
+		prev.row.top === next.row.top &&
+		prev.row.canDelete === next.row.canDelete &&
+		prev.column.left === next.column.left &&
+		prev.column.top === next.column.top &&
+		prev.column.canDelete === next.column.canDelete
+	) {
+		return;
+	}
+	tableEdge.value = next;
+}
+
+function runTableEdgeCommand(command) {
+	const edge = tableEdge.value;
+	if (disposed || !editorView || !edge) return;
+	hideTableEdge();
+	const { state } = editorView;
+	const selection = TextSelection.near(state.doc.resolve(Math.min(edge.pos, state.doc.content.size)), 1);
+	editorView.dispatch(state.tr.setSelection(selection));
+	runTableCommand(command);
+}
+
 function setupBlockInteractions() {
 	editorView = crepe.editor.action((ctx) => ctx.get(editorViewCtx));
 	proseEl = editorView?.dom ?? null;
 	proseEl?.addEventListener("mousemove", handleProseMouseMove);
+	proseEl?.addEventListener("mouseleave", scheduleHideTableEdge);
+	proseEl?.addEventListener("contextmenu", handleTableContextMenu);
 	const host = rootEl.value;
 	if (!host) return;
 	// 手柄由 block 插件在悬停时才插入，改为在容器上事件委托，避免组件创建时机不确定。
@@ -1121,6 +2505,35 @@ function tagSlashMenuGroups() {
 		const label = group.querySelector("h6")?.textContent?.trim() || "";
 		group.dataset.slashLayout = label === "基础" || label === "插入" ? "cards" : "grid";
 	});
+	scheduleSlashMenuPosition();
+}
+
+// SlashProvider 首次定位时菜单可能仍隐藏，flip 依据的高度为 0；
+// 菜单显示或分组重建后按真实尺寸把浮层钳制到视口内，并由 max-height 转为内部滚动。
+function positionSlashMenu() {
+	slashMenuPositionRaf = null;
+	const menu = findSlashMenu();
+	if (!menu || menu.dataset.show === "false") return;
+	const margin = 12;
+	const viewportWidth = window.innerWidth;
+	const viewportHeight = window.innerHeight;
+	menu.style.maxHeight = `${Math.max(180, viewportHeight - margin * 2)}px`;
+	const rect = menu.getBoundingClientRect();
+	if (!rect.width || !rect.height) return;
+	let dx = 0;
+	let dy = 0;
+	if (rect.right > viewportWidth - margin) dx = viewportWidth - margin - rect.right;
+	if (rect.left + dx < margin) dx = margin - rect.left;
+	if (rect.bottom > viewportHeight - margin) dy = viewportHeight - margin - rect.bottom;
+	if (rect.top + dy < margin) dy = margin - rect.top;
+	if (!dx && !dy) return;
+	menu.style.left = `${(Number.parseFloat(menu.style.left) || 0) + dx}px`;
+	menu.style.top = `${(Number.parseFloat(menu.style.top) || 0) + dy}px`;
+}
+
+function scheduleSlashMenuPosition() {
+	if (slashMenuPositionRaf != null) return;
+	slashMenuPositionRaf = window.requestAnimationFrame(positionSlashMenu);
 }
 
 function attachSlashMenuObserver() {
@@ -1129,7 +2542,7 @@ function attachSlashMenuObserver() {
 	if (!slashMenuObserver) {
 		tagSlashMenuGroups();
 		slashMenuObserver = new MutationObserver(tagSlashMenuGroups);
-		slashMenuObserver.observe(menu, { childList: true, subtree: true });
+		slashMenuObserver.observe(menu, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-show"] });
 	}
 	return true;
 }
@@ -1152,9 +2565,48 @@ onMounted(async () => {
 		[CrepeFeature.TopBar]: {
 			headingOptions,
 			buildTopBar: (builder) => {
-				const group = builder.getGroup("heading");
-				group.addItem("undo", { icon: undoIcon, active: () => false, onRun: (ctx) => ctx.get(commandsCtx).call(undoCommand.key) });
-				group.addItem("redo", { icon: redoIcon, active: () => false, onRun: (ctx) => ctx.get(commandsCtx).call(redoCommand.key) });
+				const headingGroup = builder.getGroup("heading");
+				headingGroup.addItem("undo", {
+					icon: withTooltip(undoIcon, "撤销"),
+					active: () => false,
+					onRun: (ctx) => ctx.get(commandsCtx).call(undoCommand.key),
+				});
+				headingGroup.addItem("redo", {
+					icon: withTooltip(redoIcon, "重做"),
+					active: () => false,
+					onRun: (ctx) => ctx.get(commandsCtx).call(redoCommand.key),
+				});
+				headingGroup.addItem("clear-format", {
+					icon: withTooltip(clearFormatIcon, "清除格式"),
+					active: () => false,
+					onRun: (ctx) => clearFormat(ctx),
+				});
+				builder.getGroup("formatting").addItem("inline-math", {
+					icon: withTooltip(inlineMathIcon, "行内公式"),
+					active: () => false,
+					onRun: (ctx) => insertInlineMath(ctx),
+				});
+				const insertGroup = builder.getGroup("insert");
+				insertGroup.addItem("attachment", {
+					icon: withTooltip(attachIcon, "附件"),
+					active: () => false,
+					onRun: () => emit("request-attachment"),
+				});
+				insertGroup.addItem("diagram", {
+					icon: withTooltip(diagramIcon, "文本绘图"),
+					active: () => false,
+					onRun: (ctx) => openDiagramMenu(ctx),
+				});
+				insertGroup.addItem("local-file", {
+					icon: withTooltip(localFileIcon, "本地文件"),
+					active: () => false,
+					onRun: (ctx) => insertSlashFiles(ctx, "", true, false),
+				});
+				insertGroup.addItem("emoji", {
+					icon: withTooltip(emojiToolIcon, "表情"),
+					active: () => false,
+					onRun: (ctx) => openEmojiPicker(ctx, false),
+				});
 			},
 		},
 		[CrepeFeature.Toolbar]: {
@@ -1177,10 +2629,16 @@ onMounted(async () => {
 		[CrepeFeature.Cursor]: { virtual: false },
 		[CrepeFeature.BlockEdit]: blockEditConfig(),
 		[CrepeFeature.CodeMirror]: {
-			extensions: [EditorView.lineWrapping],
+			extensions: [codeWrapCompartment.of(EditorView.lineWrapping)],
 			copyText: "复制",
 			searchPlaceholder: "搜索语言",
 			noResultText: "无匹配语言",
+			languages: CODE_LANGUAGES,
+			previewLabel: "预览",
+			previewLoading: '<div class="ns-diagram-loading">正在渲染图形…</div>',
+			previewToggleIcon: (previewOnlyMode) => editorIconMarkup(previewOnlyMode ? "pencil" : "eye", 16),
+			previewToggleText: (previewOnlyMode) => (previewOnlyMode ? "编辑" : "预览"),
+			renderPreview: renderDiagramPreview,
 		},
 		[CrepeFeature.ImageBlock]: imageBlockConfig(),
 	};
@@ -1210,8 +2668,15 @@ onMounted(async () => {
 			lastMarkdown = markdown;
 			emit("update:modelValue", markdown);
 		});
+		listener.updated(() => scheduleTableToolbarUpdate());
+		listener.selectionUpdated(() => scheduleTableToolbarUpdate());
 	});
 	crepe.editor.use(codeFullscreenPlugin);
+	// 表格 schema、右键菜单与单元格交互插件。
+	crepe.editor.use(richTableExtensions);
+	// 表格粘贴/复制挂到 EditorView 级 props：milkdown 内置 clipboard 插件的 handlePaste
+	// 与 clipboardTextSerializer 会抢先消费，插件级 props 无法命中；非表格数据仍回落给 pasteCleanPlugin。
+	crepe.editor.config(installTableClipboardProps);
 	crepe.editor.use(pasteCleanPlugin);
 	crepe.editor.use(listFoldPlugin);
 	crepe.editor.use(linkCardPlugin);
@@ -1219,6 +2684,9 @@ onMounted(async () => {
 	crepe.editor.use(imageStylePlugin);
 	crepe.editor.use(imageMenuPlugin);
 	crepe.editor.use(attachmentLinkPlugin);
+	crepe.editor.use(diagramCardPlugin);
+	// Crepe 7.23 的 table feature 只注册 tableBlock，未启用 prosemirror-tables 的列宽拖拽，这里补一次。
+	crepe.editor.use(columnResizingPlugin);
 	await crepe.create();
 	if (disposed) {
 		crepe.destroy();
@@ -1229,11 +2697,26 @@ onMounted(async () => {
 	lastMarkdown = crepe.getMarkdown();
 	if (props.modelValue !== initial) applyExternalMarkdown(props.modelValue);
 	setupBlockInteractions();
+	if (editorView) normalizeHtmlTables(editorView);
+	if (editorView) syncTableDom(editorView);
+	scheduleTableToolbarUpdate();
 	setupSlashMenuLayout();
+	decorateCodeBlocks();
+	if (editorView) {
+		diagramToolsObserver = new MutationObserver(scheduleDecorateCodeBlocks);
+		diagramToolsObserver.observe(editorView.dom, { childList: true, subtree: true });
+	}
 	window.addEventListener("keydown", handleWindowKeydown);
 	window.addEventListener("resize", refreshImageMenuPosition);
 	window.addEventListener("scroll", refreshImageMenuPosition, true);
+	window.addEventListener("resize", scheduleTableToolbarUpdate);
+	window.addEventListener("scroll", scheduleTableToolbarUpdate, true);
+	window.addEventListener("resize", hideTableEdge);
+	window.addEventListener("scroll", hideTableEdge, true);
 	document.addEventListener("pointerdown", handleStatusOutside, true);
+	document.addEventListener("pointerdown", handleImagePanelOutside, true);
+	document.addEventListener("pointerdown", handleDiagramMenuOutside, true);
+	document.addEventListener("pointerdown", handleCardMenuOutside, true);
 });
 
 onBeforeUnmount(() => {
@@ -1242,7 +2725,19 @@ onBeforeUnmount(() => {
 	window.removeEventListener("keydown", handleWindowKeydown);
 	window.removeEventListener("resize", refreshImageMenuPosition);
 	window.removeEventListener("scroll", refreshImageMenuPosition, true);
+	window.removeEventListener("resize", scheduleTableToolbarUpdate);
+	window.removeEventListener("scroll", scheduleTableToolbarUpdate, true);
+	window.removeEventListener("resize", hideTableEdge);
+	window.removeEventListener("scroll", hideTableEdge, true);
 	document.removeEventListener("pointerdown", handleStatusOutside, true);
+	document.removeEventListener("pointerdown", handleImagePanelOutside, true);
+	document.removeEventListener("pointerdown", handleDiagramMenuOutside, true);
+	document.removeEventListener("pointerdown", handleCardMenuOutside, true);
+	diagramToolsObserver?.disconnect();
+	diagramToolsObserver = null;
+	if (diagramDecorRaf != null) cancelAnimationFrame(diagramDecorRaf);
+	diagramDecorRaf = null;
+	clearDiagramDragState();
 	window.removeEventListener("pointermove", handleImageResizeMove);
 	window.removeEventListener("pointerup", handleImageResizeEnd);
 	if (imageResize?.raf) cancelAnimationFrame(imageResize.raf);
@@ -1253,7 +2748,20 @@ onBeforeUnmount(() => {
 	menuWaitObserver = null;
 	slashMenuObserver?.disconnect();
 	slashMenuObserver = null;
+	if (slashMenuPositionRaf != null) cancelAnimationFrame(slashMenuPositionRaf);
+	slashMenuPositionRaf = null;
+	if (tableToolbarRaf != null) cancelAnimationFrame(tableToolbarRaf);
+	tableToolbarRaf = null;
+	hideTableEdge();
+	clearTableFullscreen();
+	tableToolbarState.value = null;
+	tableToolbarDismissedPos = null;
+	tableToolbarWidth = 0;
+	tableToolbarHeight = 38;
+	tableEdge.value = null;
 	proseEl?.removeEventListener("mousemove", handleProseMouseMove);
+	proseEl?.removeEventListener("mouseleave", scheduleHideTableEdge);
+	proseEl?.removeEventListener("contextmenu", handleTableContextMenu);
 	rootEl.value?.removeEventListener("pointerdown", handleHandlePointerDown);
 	rootEl.value?.removeEventListener("pointerup", handleHandlePointerUp);
 	proseEl = null;
@@ -1270,68 +2778,111 @@ watch(
 	(value) => applyExternalMarkdown(value),
 );
 
+watch(isDark, () => refreshDiagramPreviews());
+
 defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focusStart, toggleCodeFullscreen });
 </script>
 
 <template>
-	<div class="wysiwyg-editor" @wheel="handleWheel" @dragover.prevent @paste.capture="handlePaste" @drop.capture="handleDrop">
+	<div class="wysiwyg-editor" @wheel="handleWheel" @click="handleToolbarClick" @dragover.prevent @paste.capture="handlePaste" @drop.capture="handleDrop" @load.capture="handleImageLoad">
 		<div ref="titleHost" class="editor-title-host">
 			<input ref="titleEl" class="editor-title-input" :value="title" :placeholder="titlePlaceholder" aria-label="笔记标题" spellcheck="false" @input="emit('update:title', $event.target.value)" @keydown.enter.prevent="emit('title-enter')" @blur="emit('title-commit')" />
 			<div class="editor-title-meta">
 				<span v-if="metaUpdated">{{ metaUpdated }}</span>
 				<span>{{ wordCount }} 字</span>
-				<span v-if="todoStats.total">待办 {{ todoStats.checked }}/{{ todoStats.total }}</span>
+				<span v-if="todoStats.total">待办 {{ todoStats.checked }} / {{ todoStats.total }}</span>
 				<span v-if="saveStatus">{{ saveStatus }}</span>
 			</div>
 		</div>
 		<div ref="rootEl" class="wysiwyg-editor-body">
 		</div>
 		<button v-if="codeFullscreen" type="button" class="code-fullscreen-exit" @click="exitCodeFullscreen">退出全屏 (Esc)</button>
-		<div v-if="imageMenu" class="ns-image-toolbar" :style="{ left: imageMenu.x + 'px', top: imageMenu.y + 'px' }" @mousedown.stop>
-			<div class="ns-image-toolbar-row">
-				<button v-for="preset in IMAGE_WIDTH_PRESETS" :key="preset" type="button" class="ns-image-tool" :class="{ active: imageMenu.style.width?.value === preset && imageMenu.style.width?.unit === '%' }" @mousedown.prevent="applyImageWidthPreset(preset)">{{ preset }}%</button>
-				<button type="button" class="ns-image-tool" :class="{ active: !imageMenu.style.width }" @mousedown.prevent="applyOriginalImageWidth">原始</button>
+		<div v-if="imageUpload" class="ns-image-upload" :style="{ left: imageUpload.x + 'px', top: imageUpload.y + 'px' }">{{ imageUpload.text }}</div>
+		<div v-if="imageResizeHint && imageMenu" class="ns-image-size-hint" :style="{ left: imageMenu.centerX + 'px', top: imageMenu.top - 34 + 'px' }">宽度 {{ imageResizeHint.percent }} % · 约 {{ imageResizeHint.px }} px</div>
+		<div v-if="imageMenu" class="ns-image-toolbar" :style="{ left: imageMenu.centerX + 'px', top: imageMenu.y + 'px' }" @mousedown.stop>
+			<button type="button" class="ns-image-icon" :class="{ active: (imageMenu.style.align || 'c') === 'l' }" title="左对齐" @mousedown.prevent="setImageAlign('l')"><EditorIcon name="align-left" :size="18" /></button>
+			<button type="button" class="ns-image-icon" :class="{ active: (imageMenu.style.align || 'c') === 'c' }" title="居中" @mousedown.prevent="setImageAlign('c')"><EditorIcon name="align-center" :size="18" /></button>
+			<button type="button" class="ns-image-icon" :class="{ active: imageMenu.style.align === 'r' }" title="右对齐" @mousedown.prevent="setImageAlign('r')"><EditorIcon name="align-right" :size="18" /></button>
+			<span class="ns-image-divider"></span>
+			<button type="button" class="ns-image-icon" :class="{ active: imagePanel === 'size' }" title="尺寸" @mousedown.prevent="toggleImagePanel('size')"><EditorIcon name="image-size" :size="18" /></button>
+			<button type="button" class="ns-image-icon" :class="{ active: imagePanel === 'text' && imageTextField === 'caption' }" title="图注" @mousedown.prevent="openImageTextPanel('caption')"><EditorIcon name="caption" :size="18" /></button>
+			<button type="button" class="ns-image-icon" title="替换图片" @mousedown.prevent="replaceImage"><EditorIcon name="image-replace" :size="18" /></button>
+			<span class="ns-image-divider"></span>
+			<button type="button" class="ns-image-icon" :class="{ active: imagePanel === 'more' }" title="更多" @mousedown.prevent="toggleImagePanel('more')"><EditorIcon name="more-horizontal" :size="18" /></button>
+		</div>
+		<div v-if="imageMenu && imagePanel === 'size'" class="ns-image-panel ns-image-panel-size" :style="imagePanelStyle" @mousedown.stop>
+			<div class="ns-image-panel-row">
+				<button v-for="preset in IMAGE_WIDTH_PRESETS" :key="preset" type="button" class="ns-image-chip" :class="{ active: imageMenu.style.width?.value === preset && imageMenu.style.width?.unit === '%' }" @mousedown.prevent="applyImageWidthPreset(preset)">{{ preset }} %</button>
+				<button type="button" class="ns-image-chip" :class="{ active: !imageMenu.style.width }" @mousedown.prevent="applyOriginalImageWidth">原始</button>
 			</div>
-			<div class="ns-image-toolbar-row">
-				<input v-model="imageWidthValue" class="ns-image-number" type="number" min="1" max="4000" placeholder="宽度" aria-label="自定义宽度" @keydown.enter.prevent="applyCustomImageWidth" />
+			<div class="ns-image-panel-row">
+				<label class="ns-image-field">
+					<span>宽</span>
+					<input v-model="imageWidthValue" class="ns-image-number" type="number" min="1" max="4000" placeholder="自动" aria-label="自定义宽度" @keydown.enter.prevent="applyCustomImageWidth" />
+				</label>
 				<select v-model="imageWidthUnit" class="ns-image-select" aria-label="宽度单位">
 					<option value="%">%</option>
 					<option value="px">px</option>
 				</select>
-				<button type="button" class="ns-image-tool" @mousedown.prevent="applyCustomImageWidth">应用</button>
-				<input v-model="imageHeightValue" class="ns-image-number" type="number" min="1" max="4000" placeholder="高度" aria-label="自定义高度" @keydown.enter.prevent="applyCustomImageHeight" />
-				<button type="button" class="ns-image-tool" @mousedown.prevent="applyCustomImageHeight">应用</button>
+				<button type="button" class="ns-image-chip" @mousedown.prevent="applyCustomImageWidth">应用</button>
 			</div>
-			<div class="ns-image-toolbar-row">
-				<span class="ns-image-label">对齐</span>
-				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.align === 'l' }" @mousedown.prevent="setImageAlign('l')">左</button>
-				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.align === 'c' }" @mousedown.prevent="setImageAlign('c')">中</button>
-				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.align === 'r' }" @mousedown.prevent="setImageAlign('r')">右</button>
-				<span class="ns-image-label">样式</span>
-				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.border }" @mousedown.prevent="toggleImageBorder">描边</button>
-				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.shadow }" @mousedown.prevent="toggleImageShadow">阴影</button>
-			</div>
-			<div class="ns-image-toolbar-row">
-				<select v-model="imageRatioValue" class="ns-image-select" aria-label="展示比例" @change="setImageRatio">
-					<option v-for="option in IMAGE_RATIO_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
-				</select>
-				<select v-model="imagePosValue" class="ns-image-select" aria-label="焦点位置" @change="setImagePos">
-					<option v-for="option in IMAGE_POS_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
-				</select>
-				<button type="button" class="ns-image-tool" @mousedown.prevent="rotateImage">旋转</button>
-				<button type="button" class="ns-image-tool" @mousedown.prevent="resetImageSize">重置尺寸</button>
-			</div>
-			<div class="ns-image-toolbar-row">
-				<button type="button" class="ns-image-tool" @mousedown.prevent="replaceImage">替换</button>
-				<button type="button" class="ns-image-tool" @mousedown.prevent="promptImageLink">链接</button>
-				<button type="button" class="ns-image-tool" @mousedown.prevent="promptImageAlt">Alt</button>
-				<button type="button" class="ns-image-tool" @mousedown.prevent="promptImageTitle">图注</button>
-				<button type="button" class="ns-image-tool" @mousedown.prevent="openImageLightbox">全屏</button>
+			<div class="ns-image-panel-row">
+				<label class="ns-image-field">
+					<span>高</span>
+					<input v-model="imageHeightValue" class="ns-image-number" type="number" min="1" max="4000" placeholder="自动" aria-label="自定义高度" @keydown.enter.prevent="applyCustomImageHeight" />
+				</label>
+				<span class="ns-image-unit">px</span>
+				<button type="button" class="ns-image-chip" @mousedown.prevent="applyCustomImageHeight">应用</button>
 			</div>
 		</div>
-		<template v-if="imageMenu">
-			<button v-for="corner in IMAGE_HANDLE_CORNERS" :key="corner" type="button" class="ns-image-handle" :class="'ns-image-handle-' + corner" :style="imageHandleStyle(corner)" @pointerdown.prevent="startImageResize($event, corner)"></button>
-		</template>
+		<div v-if="imageMenu && imagePanel === 'more'" class="ns-image-panel ns-image-panel-more" :style="imagePanelStyle" @mousedown.stop>
+			<div v-if="imageMenu.fileName || (imageMenu.naturalWidth && imageMenu.naturalHeight)" class="ns-image-info">
+				<span v-if="imageMenu.fileName" class="ns-image-info-name">{{ imageMenu.fileName }}</span>
+				<span v-if="imageMenu.naturalWidth && imageMenu.naturalHeight" class="ns-image-info-size">{{ imageMenu.naturalWidth }} × {{ imageMenu.naturalHeight }}</span>
+			</div>
+			<div class="ns-image-section">
+				<div class="ns-image-section-title">文本</div>
+				<button type="button" class="ns-image-row" @mousedown.prevent="openImageTextPanel('alt')"><EditorIcon name="alt-text" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">Alt 文本</span> <span class="ns-image-row-value">{{ imageMenu.alt || '未设置' }}</span> <span class="ns-image-row-arrow">›</span></button>
+				<button type="button" class="ns-image-row" @mousedown.prevent="openImageTextPanel('link')"><EditorIcon name="link" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">链接</span> <span class="ns-image-row-value">{{ imageMenu.style.link || '未设置' }}</span> <span class="ns-image-row-arrow">›</span></button>
+			</div>
+			<div class="ns-image-section">
+				<div class="ns-image-section-title">外观</div>
+				<div class="ns-image-row">
+					<EditorIcon name="ratio" class="ns-image-row-icon" :size="16" />
+					<span class="ns-image-row-label">比例</span>
+					<select v-model="imageRatioValue" class="ns-image-row-select" aria-label="展示比例" @mousedown.stop @change="setImageRatio">
+						<option v-for="option in IMAGE_RATIO_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+					</select>
+				</div>
+				<div class="ns-image-row">
+					<EditorIcon name="focus" class="ns-image-row-icon" :size="16" />
+					<span class="ns-image-row-label">焦点</span>
+					<select v-model="imagePosValue" class="ns-image-row-select" aria-label="焦点位置" @mousedown.stop @change="setImagePos">
+						<option v-for="option in IMAGE_POS_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+					</select>
+				</div>
+				<button type="button" class="ns-image-row" @mousedown.prevent="toggleImageBorder"><EditorIcon name="image-border" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">描边</span> <span v-if="!imageMenu.style.border" class="ns-image-row-value">关</span> <EditorIcon v-else name="check" class="ns-image-row-check" :size="16" /></button>
+				<button type="button" class="ns-image-row" @mousedown.prevent="toggleImageShadow"><EditorIcon name="shadow" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">阴影</span> <span v-if="!imageMenu.style.shadow" class="ns-image-row-value">关</span> <EditorIcon v-else name="check" class="ns-image-row-check" :size="16" /></button>
+				<button type="button" class="ns-image-row" @mousedown.prevent="rotateImage"><EditorIcon name="rotate" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">旋转</span> <span class="ns-image-row-value">{{ imageMenu.style.rot != null ? imageMenu.style.rot + '°' : '未旋转' }}</span></button>
+			</div>
+			<div class="ns-image-section">
+				<div class="ns-image-section-title">操作</div>
+				<button type="button" class="ns-image-row" @mousedown.prevent="openImageLightbox"><EditorIcon name="maximize" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">全屏查看</span></button>
+				<button type="button" class="ns-image-row" @mousedown.prevent="downloadImage"><EditorIcon name="download" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">下载图片</span></button>
+				<button type="button" class="ns-image-row" @mousedown.prevent="resetImageSize"><EditorIcon name="reset" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">重置</span></button>
+				<span class="ns-image-divider-horizontal"></span>
+				<button type="button" class="ns-image-row ns-image-row-danger" @mousedown.prevent="deleteImage"><EditorIcon name="trash" class="ns-image-row-icon" :size="16" /> <span class="ns-image-row-label">删除</span></button>
+			</div>
+		</div>
+		<div v-if="imageMenu && imagePanel === 'text'" class="ns-image-panel ns-image-panel-text" :style="imagePanelStyle" @mousedown.stop>
+			<div class="ns-image-panel-title">{{ IMAGE_TEXT_PANEL_TITLES[imageTextField] }}</div>
+			<input ref="imageTextInput" v-model="imageTextValue" class="ns-image-text-input" :placeholder="imageTextField === 'link' ? 'https://' : '请输入内容'" @keydown.enter.prevent="submitImageText" @keydown.esc.prevent="closeImagePanel" />
+			<div class="ns-image-panel-row">
+				<button type="button" class="ns-image-chip" @mousedown.prevent="submitImageText">确定</button>
+				<button type="button" class="ns-image-chip" @mousedown.prevent="closeImagePanel">取消</button>
+			</div>
+		</div>
+		<template v-if="imageMenu"><button v-for="corner in IMAGE_HANDLE_CORNERS" :key="corner" type="button" class="ns-image-handle" :class="'ns-image-handle-' + corner" :style="imageHandleStyle(corner)" @pointerdown.prevent="startImageResize($event, corner)"></button></template>
 		<div v-if="imageLightbox" class="ns-image-lightbox" @click="closeImageLightbox">
 			<img :src="imageLightbox" alt="" @click.stop />
 			<button type="button" class="ns-image-lightbox-close" @click.stop="closeImageLightbox">×</button>
@@ -1340,7 +2891,35 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 		<div v-if="statusMenu" ref="statusMenuEl" class="ns-status-menu" :style="{ left: statusMenu.x + 'px', top: statusMenu.y + 'px' }" @mousedown.stop>
 			<button v-for="option in statusOptions" :key="option.label" type="button" class="ns-status-option" @mousedown.prevent="pickStatus(option)"><span class="ns-status-emoji">{{ option.emoji }}</span> {{ option.label }}</button>
 		</div>
+		<div v-if="diagramMenu" ref="diagramMenuEl" class="ns-diagram-menu" :style="{ left: diagramMenu.x + 'px', top: diagramMenu.y + 'px' }" @mousedown.stop>
+			<template v-if="diagramMenu.step === 'language'"><button v-for="item in DIAGRAM_LANGUAGES" :key="item.id" type="button" class="ns-diagram-menu-item" @mousedown.prevent="pickDiagramLanguage(item.id)"><span class="ns-diagram-menu-dot" :style="{ background: item.color }"></span> <span class="ns-diagram-menu-text"><span class="ns-diagram-menu-label">{{ item.label }}</span> <span class="ns-diagram-menu-hint">{{ DIAGRAM_MENU_HINTS[item.id] }}</span></span></button></template>
+			<template v-else>
+				<div class="ns-diagram-menu-head">
+					<span>{{ diagramLabel(diagramMenu.language) }}</span>
+					<button type="button" class="ns-diagram-menu-back" @mousedown.prevent="backToDiagramLanguage">返回</button>
+				</div>
+				<button v-for="template in diagramTemplates(diagramMenu.language)" :key="template.id" type="button" class="ns-diagram-menu-item" @mousedown.prevent="pickDiagramTemplate(template.id)">{{ template.label }}</button>
+			</template>
+		</div>
+		<div v-if="cardMenu" ref="cardMenuEl" class="ns-diagram-menu" :style="{ left: cardMenu.x + 'px', top: cardMenu.y + 'px' }" @mousedown.stop>
+			<template v-if="cardMenu.kind === 'language'"><button v-for="item in DIAGRAM_LANGUAGES" :key="item.id" type="button" class="ns-diagram-menu-item" @mousedown.prevent="pickCardLanguage(item.id)"><span class="ns-diagram-menu-dot" :style="{ background: item.color }"></span> <span class="ns-diagram-menu-label">{{ item.label }}</span> <span v-if="diagramLabel(item.id) === diagramLabel(cardMenu.language)" class="ns-diagram-menu-check">✓</span></button></template>
+			<template v-else><button v-for="template in diagramTemplates(cardMenu.language)" :key="template.id" type="button" class="ns-diagram-menu-item" @mousedown.prevent="pickCardTemplate(template.id)"><span class="ns-diagram-menu-label">{{ template.label }}</span> <span v-if="template.id === cardMenu.templateId" class="ns-diagram-menu-check">✓</span></button></template>
+		</div>
+		<TableToolbar v-if="tableToolbarState" ref="tableToolbarRef" :state="tableToolbarState" :position="tableToolbarPosition" :fullscreen="tableFullscreenPos != null" @command="runTableCommand" @close="dismissTableToolbar" />
+		<Teleport to="body">
+			<div v-if="tableEdge" class="ns-table-edge-layer">
+				<div v-if="tableEdge.row" class="ns-table-edge ns-table-edge-row" :style="{ left: tableEdge.row.left + 'px', top: tableEdge.row.top + 'px' }" @mouseenter="cancelTableEdgeHide" @mouseleave="scheduleHideTableEdge">
+					<button type="button" class="ns-table-edge-btn" title="在下方插入行" @mousedown.prevent.stop="runTableEdgeCommand('row-below')"><el-icon><Plus /></el-icon></button>
+					<button type="button" class="ns-table-edge-btn" :disabled="!tableEdge.row.canDelete" title="删除行" @mousedown.prevent.stop="runTableEdgeCommand('delete-row')"><el-icon><Delete /></el-icon></button>
+				</div>
+				<div v-if="tableEdge.column" class="ns-table-edge ns-table-edge-column" :style="{ left: tableEdge.column.left + 'px', top: tableEdge.column.top + 'px' }" @mouseenter="cancelTableEdgeHide" @mouseleave="scheduleHideTableEdge">
+					<button type="button" class="ns-table-edge-btn" title="在右侧插入列" @mousedown.prevent.stop="runTableEdgeCommand('col-right')"><el-icon><Plus /></el-icon></button>
+					<button type="button" class="ns-table-edge-btn" :disabled="!tableEdge.column.canDelete" title="删除列" @mousedown.prevent.stop="runTableEdgeCommand('delete-column')"><el-icon><Delete /></el-icon></button>
+				</div>
+			</div>
+		</Teleport>
 		<ContextMenu v-if="blockMenu" :key="blockMenu.id" :x="blockMenu.x" :y="blockMenu.y" :items="blockMenu.items" @select="handleBlockMenuSelect" @close="blockMenu = null" />
+		<ContextMenu v-if="tableMenu" :key="tableMenu.id" :x="tableMenu.x" :y="tableMenu.y" :items="tableMenu.items" @select="handleTableMenuSelect" @close="tableMenu = null" />
 	</div>
 </template>
 
@@ -1388,6 +2967,76 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 .wysiwyg-editor :deep(.ProseMirror .code-block-fullscreen .cm-scroller) {
 	max-height: none;
 }
+/* 表格全屏：固定层铺满视口，内部表格拉伸到容器宽度 */
+.wysiwyg-editor :deep(.ProseMirror .ns-table-fullscreen) {
+	position: fixed;
+	inset: 24px;
+	z-index: 3000;
+	overflow: auto;
+	margin: 0;
+	padding: 24px;
+	background: var(--el-bg-color, #fff);
+	border-radius: 12px;
+	box-shadow: 0 20px 60px rgba(0, 0, 0, 0.18);
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-table-fullscreen table) {
+	width: 100%;
+}
+/* 表格宽度模式：默认自适应（100% + 固定布局），fixed 时按列宽/内容宽度 */
+.wysiwyg-editor :deep(.milkdown-table-block:not(.ns-table-fullscreen) table.children) {
+	width: 100%;
+	max-width: 100%;
+	table-layout: fixed;
+}
+.wysiwyg-editor :deep(.milkdown-table-block:not(.ns-table-fullscreen) table.children[data-width="fixed"]) {
+	width: auto;
+	table-layout: auto;
+}
+/* 表格行/列边缘控制器：悬停单元格时在表格左缘与上缘浮出 */
+.ns-table-edge-layer {
+	position: fixed;
+	inset: 0;
+	z-index: 3555;
+	pointer-events: none;
+}
+.ns-table-edge {
+	position: fixed;
+	display: flex;
+	gap: 1px;
+	padding: 2px;
+	pointer-events: auto;
+	background: var(--el-bg-color, #fff);
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 8px;
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+.ns-table-edge-row {
+	transform: translate(-100%, -50%);
+}
+.ns-table-edge-column {
+	transform: translate(-50%, -100%);
+}
+.ns-table-edge-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--el-text-color-primary, #2f3b34);
+	font-size: 13px;
+	cursor: pointer;
+}
+.ns-table-edge-btn:hover:not(:disabled) {
+	background: var(--el-fill-color-light, #f2f7f4);
+}
+.ns-table-edge-btn:disabled {
+	opacity: 0.35;
+	cursor: not-allowed;
+}
 .wysiwyg-editor :deep(.ProseMirror li.list-item-foldable) {
 	position: relative;
 }
@@ -1431,6 +3080,51 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 	background: var(--el-color-primary-light-3, #79bbff);
 }
 /* 编辑态图片：装饰同时覆盖 Crepe 外层 node view 与内部 img。 */
+.wysiwyg-editor :deep(.ProseMirror .milkdown-image-block) {
+	/* 与预览的 figure 间距保持一致 */
+	margin: 0 0 var(--doc-paragraph-gap);
+}
+.wysiwyg-editor :deep(.ProseMirror .milkdown-image-block > .image-wrapper img) {
+	/* 覆盖 Crepe 的 100px 最小高度，小图与预览保持同样尺寸 */
+	min-height: 0;
+}
+.wysiwyg-editor :deep(.ProseMirror .milkdown-image-block > .image-wrapper > .image-resize-handle) {
+	/* 统一由图片工具栏与四角手柄缩放，隐藏 Crepe 纵向手柄避免产生预览不支持的 ratio */
+	display: none;
+}
+.wysiwyg-editor :deep(.ProseMirror .milkdown-image-block > .caption-input) {
+	/* 图注字号、颜色与预览 figcaption 对齐 */
+	margin-top: 6px;
+	color: var(--el-text-color-secondary, #909399);
+	font-size: 12px;
+	line-height: 1.5;
+}
+/* 图片加载失败占位 */
+.wysiwyg-editor :deep(.image-wrapper:has(img[data-ns-img-error="1"])) {
+	position: relative;
+	min-height: 120px;
+	border: 1px dashed var(--el-border-color, #dcdfe6);
+	border-radius: 8px;
+	background: var(--el-fill-color-lighter, #f6f8f7);
+}
+.wysiwyg-editor :deep(.image-wrapper:has(img[data-ns-img-error="1"]))::after {
+	content: "图片加载失败\n可替换或删除该图片";
+	white-space: pre;
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 12px;
+	pointer-events: none;
+	color: var(--el-text-color-secondary, #909399);
+	font-size: 12px;
+	line-height: 1.6;
+	text-align: center;
+}
+.wysiwyg-editor :deep(img[data-ns-img-error="1"]) {
+	opacity: 0;
+}
 .wysiwyg-editor :deep(.ProseMirror .ns-editor-image > .image-wrapper) {
 	max-width: 100%;
 	margin-left: auto;
@@ -1508,27 +3202,252 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 	margin-right: 3px;
 	font-size: 12px;
 }
-/* 图片浮动工具栏 */
+/* 图片上传提示浮层 */
+.ns-image-upload {
+	position: fixed;
+	z-index: 3500;
+	padding: 6px 10px;
+	background: var(--doc-paper, #fff);
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 8px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+	pointer-events: none;
+	transform: translate(-50%, 0);
+}
+/* 图片拖拽尺寸提示 */
+.ns-image-size-hint {
+	position: fixed;
+	z-index: 3501;
+	padding: 4px 8px;
+	background: rgba(32, 45, 38, 0.92);
+	border-radius: 6px;
+	color: #fff;
+	font-size: 12px;
+	line-height: 1.2;
+	pointer-events: none;
+	white-space: nowrap;
+	transform: translateX(-50%);
+}
+/* 图片单行操作条 */
 .ns-image-toolbar {
 	position: fixed;
 	z-index: 3500;
 	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px 6px;
+	background: var(--doc-paper, #fff);
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 10px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+	transform: translateX(-50%);
+}
+.ns-image-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	border: none;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--el-text-color-primary, #2f3b34);
+	cursor: pointer;
+}
+.ns-image-icon:hover {
+	background: var(--el-fill-color-light, #f2f7f4);
+}
+.ns-image-icon.active {
+	background: var(--el-color-primary-light-9, #eaf2ed);
+	color: var(--el-color-primary, #4d7260);
+}
+.ns-image-icon .ns-editor-icon {
+	width: 18px;
+	height: 18px;
+	color: inherit;
+}
+.ns-image-divider {
+	width: 1px;
+	height: 16px;
+	margin: 0 2px;
+	background: var(--el-border-color-light, #e0e7e3);
+}
+.ns-image-panel {
+	position: fixed;
+	z-index: 3500;
+	display: flex;
 	flex-direction: column;
-	gap: 4px;
-	max-width: min(520px, 92vw);
+	gap: 6px;
+	min-width: 220px;
+	max-height: calc(100vh - 24px);
+	overflow: auto;
 	padding: 8px;
 	background: var(--doc-paper, #fff);
 	border: 1px solid var(--el-border-color-light, #e0e7e3);
 	border-radius: 10px;
 	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+	transform: translateX(-50%);
 }
-.ns-image-toolbar-row {
+.ns-image-panel-title {
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+}
+.ns-image-panel-more {
+	width: 252px;
+	gap: 2px;
+	padding: 6px;
+}
+.ns-image-panel-more .ns-image-info {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+	padding: 4px 8px 6px;
+	line-height: 1.3;
+}
+.ns-image-info-size {
+	font-size: 11px;
+	opacity: 0.8;
+}
+.ns-image-section {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.ns-image-section + .ns-image-section {
+	margin-top: 4px;
+	padding-top: 4px;
+	border-top: 1px solid var(--el-border-color-lighter, #edf1ee);
+}
+.ns-image-section-title {
+	padding: 2px 8px 3px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 11px;
+	line-height: 1.4;
+}
+.ns-image-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	height: 32px;
+	padding: 0 8px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--el-text-color-primary, #2f3b34);
+	font-family: inherit;
+	font-size: 13px;
+	line-height: 1;
+	text-align: left;
+}
+button.ns-image-row {
+	cursor: pointer;
+}
+.ns-image-row:hover {
+	background: var(--el-fill-color-light, #f2f7f4);
+}
+.ns-image-row-icon {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: inherit;
+}
+.ns-image-row-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ns-image-row-value {
+	flex: none;
+	max-width: 116px;
+	overflow: hidden;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ns-image-row-arrow {
+	flex: none;
+	color: var(--el-text-color-placeholder, #a8b5ae);
+	font-size: 14px;
+	line-height: 1;
+}
+.ns-image-row-select {
+	flex: none;
+	max-width: 104px;
+	height: 24px;
+	padding: 0 2px;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+.ns-image-row-select:hover {
+	background: var(--el-fill-color, #f5f7f6);
+}
+.ns-image-row-check {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--el-color-primary, #4d7260);
+}
+.ns-image-row-danger {
+	color: #c45656;
+}
+.ns-image-row-danger .ns-image-row-icon {
+	color: #c45656;
+}
+.ns-image-row-danger:hover {
+	background: rgba(196, 86, 86, 0.1);
+}
+.ns-image-divider-horizontal {
+	height: 1px;
+	margin: 4px 8px;
+	background: var(--el-border-color-lighter, #edf1ee);
+}
+.ns-image-panel-row {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 4px;
 }
-.ns-image-tool {
+.ns-image-info {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 2px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ns-image-info-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ns-image-field {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+}
+.ns-image-unit {
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+}
+.ns-image-chip {
 	min-width: 30px;
 	height: 26px;
 	padding: 0 8px;
@@ -1539,10 +3458,10 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 	font-size: 12px;
 	cursor: pointer;
 }
-.ns-image-tool:hover {
+.ns-image-chip:hover {
 	background: var(--el-fill-color-light, #f2f7f4);
 }
-.ns-image-tool.active {
+.ns-image-chip.active {
 	border-color: var(--el-color-primary, #4d7260);
 	background: var(--el-color-primary, #4d7260);
 	color: #fff;
@@ -1566,10 +3485,365 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 	color: inherit;
 	font-size: 12px;
 }
-.ns-image-label {
+.ns-image-text-input {
+	width: 100%;
+	height: 28px;
+	padding: 0 8px;
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font-size: 13px;
+}
+.ns-image-text-input:focus {
+	outline: none;
+	border-color: var(--el-color-primary, #4d7260);
+}
+/* 绘图卡片：代码左、预览右 */
+.wysiwyg-editor :deep(.milkdown .milkdown-code-block.ns-diagram-card) {
+	--ns-diagram-head-bg: #f4f5f5;
+	--ns-diagram-line: #e6ece7;
+	--ns-diagram-panel-bg: #ffffff;
+	--ns-diagram-surface: #fdfffe;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, var(--ns-diagram-preview-size, 50%));
+	grid-template-rows: auto auto;
+	min-height: 336px;
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--ns-diagram-line, #e6ece7);
+	border-radius: 9px;
+	background: var(--ns-diagram-surface, #fdfffe);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card.code-block-fullscreen) {
+	grid-template-rows: auto minmax(0, 1fr);
+	min-height: 0;
+	height: auto !important;
+	padding: 16px;
+	overflow: auto;
+}
+/* 固定高度：头部固定，代码区与预览区各自滚动。 */
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card.ns-diagram-fixed-height:not(.code-block-fullscreen)) {
+	grid-template-rows: 38px minmax(0, 1fr);
+	min-height: 0;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card.ns-diagram-fixed-height:not(.code-block-fullscreen) > .codemirror-host),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card.ns-diagram-fixed-height:not(.code-block-fullscreen) > .preview-panel) {
+	min-height: 0;
+	overflow: auto;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .tools) {
+	grid-column: 1 / -1;
+	gap: 8px;
+	height: 38px;
+	min-height: 38px;
+	padding: 0 11px 0 18px;
+	background: var(--ns-diagram-head-bg, #f4f5f5);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .language-button),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .language-picker),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .copy-button) {
+	display: none !important;
+}
+.wysiwyg-editor :deep(.ns-diagram-title) {
+	flex: none;
+	margin-right: auto;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--el-text-color-secondary, #7f9187);
+	white-space: nowrap;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group) {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group > button) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	height: 28px;
+	max-height: 28px;
+	margin: 0;
+	padding: 0 8px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--el-text-color-regular, #5d7066);
+	font-size: 12px;
+	font-weight: 500;
+	line-height: 1;
+	opacity: 1;
+	cursor: pointer;
+	transition: background-color 0.15s ease, color 0.15s ease;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group > button:first-child),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group > button:last-child) {
+	border-radius: 6px;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group > button:hover) {
+	background: rgba(77, 114, 96, 0.08);
+	color: var(--el-color-primary, #4d7260);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .preview-toggle-button .milkdown-icon) {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 12px;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group button.ns-diagram-lang),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group button.ns-diagram-template) {
+	gap: 6px;
+	padding: 0 8px;
+	white-space: nowrap;
+}
+.wysiwyg-editor :deep(.ns-diagram-divider) {
+	flex: none;
+	width: 1px;
+	height: 14px;
 	margin: 0 2px;
+	background: var(--ns-diagram-line, #e6ece7);
+}
+.wysiwyg-editor :deep(.ns-diagram-dot) {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	flex: none;
+}
+.wysiwyg-editor :deep(.ns-diagram-caret) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 10px;
+	line-height: 1;
+	opacity: 0.65;
+}
+.wysiwyg-editor :deep(.ns-diagram-caret svg) {
+	width: 12px;
+	height: 12px;
+	display: block;
+}
+.wysiwyg-editor :deep(.ns-code-wrap),
+.wysiwyg-editor :deep(.ns-code-fullscreen) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+.wysiwyg-editor :deep(.ns-code-wrap svg),
+.wysiwyg-editor :deep(.ns-code-fullscreen svg) {
+	width: 16px;
+	height: 16px;
+}
+.wysiwyg-editor :deep(.milkdown-code-block .tools .tools-button-group button.ns-code-wrap.active) {
+	color: var(--el-color-primary, #4d7260);
+	background: var(--el-color-primary-light-9, #eef5f1);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .codemirror-host) {
+	grid-column: 1;
+	grid-row: 2;
+	min-width: 0;
+	padding: 12px 16px 14px;
+	border-right: 1px solid var(--ns-diagram-line, #e6ece7);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .preview-panel) {
+	grid-column: 2;
+	grid-row: 2;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	min-width: 0;
+	min-height: 0;
+	padding: 12px;
+	overflow: auto;
+	background: var(--ns-diagram-panel-bg, #ffffff);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .preview-panel .preview-divider),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .preview-panel .preview-label) {
+	display: none;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .preview-panel > .preview) {
+	display: block;
+	flex: none;
+	width: fit-content;
+	max-width: 100%;
+	margin: auto;
+	padding: 16px 20px;
+	overflow-x: auto;
+	text-align: center;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card:has(> .codemirror-host.hidden)) {
+	grid-template-columns: minmax(0, 1fr);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .codemirror-host.hidden + .preview-panel) {
+	grid-column: 1;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card > .codemirror-host.hidden + .preview-panel > .preview) {
+	width: 100%;
+}
+/* 绘图卡片拖拽手柄：默认隐去，卡片 hover 或聚焦时显示。 */
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card:not(.code-block-fullscreen)) {
+	position: relative;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .ns-diagram-split) {
+	position: absolute;
+	top: 38px;
+	bottom: 0;
+	left: var(--ns-diagram-split-offset, 50%);
+	z-index: 3;
+	width: 9px;
+	margin-left: -4.5px;
+	cursor: col-resize;
+	touch-action: none;
+}
+.wysiwyg-editor :deep(.ns-diagram-split:focus) {
+	outline: none;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .ns-diagram-split-handle) {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	width: 11px;
+	height: 40px;
+	border-radius: 5.5px;
+	background: #e7e9e8;
+	transform: translate(-50%, -50%);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.15s ease;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card:hover .ns-diagram-split-handle),
+.wysiwyg-editor :deep(.ns-diagram-split:focus .ns-diagram-split-handle) {
+	opacity: 1;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .ns-diagram-height) {
+	position: absolute;
+	bottom: 0;
+	left: 50%;
+	z-index: 3;
+	width: 56px;
+	height: 8px;
+	margin-left: -28px;
+	border-radius: 4px;
+	background: #d8dad9;
+	cursor: row-resize;
+	opacity: 0;
+	touch-action: none;
+	transition: opacity 0.15s ease;
+}
+.wysiwyg-editor :deep(.ns-diagram-height:focus) {
+	outline: none;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card:hover .ns-diagram-height),
+.wysiwyg-editor :deep(.ns-diagram-height:focus) {
+	opacity: 1;
+}
+/* 仅预览模式与全屏下不提供分栏/高度手柄。 */
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card:has(> .codemirror-host.hidden) .ns-diagram-split),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card.code-block-fullscreen .ns-diagram-split),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card.code-block-fullscreen .ns-diagram-height) {
+	display: none;
+}
+/* 拖拽期间锁定选择与光标，避免划过内容时选中文本。 */
+:global(body.ns-diagram-dragging) {
+	user-select: none;
+}
+:global(body.ns-diagram-col-resize),
+:global(body.ns-diagram-col-resize *) {
+	cursor: col-resize !important;
+}
+:global(body.ns-diagram-row-resize),
+:global(body.ns-diagram-row-resize *) {
+	cursor: row-resize !important;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .preview svg) {
+	display: block;
+	max-width: 100%;
+	height: auto;
+	margin: 0 auto;
+}
+.wysiwyg-editor :deep(.ns-diagram-empty) {
+	padding: 8px 12px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 13px;
+	text-align: center;
+}
+.wysiwyg-editor :deep(.ns-diagram-error) {
+	color: #c15e5e;
+	text-align: left;
+}
+/* 文本绘图语言选择 */
+.ns-diagram-menu {
+	position: fixed;
+	z-index: 3600;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 220px;
+	max-height: 340px;
+	overflow-y: auto;
+	padding: 6px;
+	background: var(--doc-paper, #fff);
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 10px;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.ns-diagram-menu-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	border: none;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--el-text-color-primary, #2f3b34);
+	text-align: left;
+	cursor: pointer;
+}
+.ns-diagram-menu-item:hover,
+.ns-diagram-menu-item:focus-visible {
+	background: var(--el-fill-color-light, #f2f7f4);
+	outline: none;
+}
+.ns-diagram-menu-text {
+	display: flex;
+	flex-direction: column;
+}
+.ns-diagram-menu-label {
+	font-size: 13px;
+	font-weight: 600;
+}
+.ns-diagram-menu-hint {
 	color: var(--el-text-color-secondary, #7f9187);
 	font-size: 12px;
+}
+.ns-diagram-menu-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	flex: none;
+}
+.ns-diagram-menu-check {
+	margin-left: auto;
+	color: var(--el-color-primary, #4d7260);
+	font-size: 12px;
+}
+.ns-diagram-menu-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+}
+.ns-diagram-menu-back {
+	margin-left: auto;
+	border: none;
+	background: transparent;
+	color: var(--el-color-primary, #4d7260);
+	font-size: 12px;
+	cursor: pointer;
 }
 /* 四角缩放手柄 */
 .ns-image-handle {
@@ -1588,13 +3862,87 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 .ns-image-handle-sw {
 	cursor: nesw-resize;
 }
-html.dark .ns-image-toolbar {
+html.dark .ns-image-upload,
+html.dark .ns-image-toolbar,
+html.dark .ns-image-panel,
+html.dark .ns-diagram-menu {
 	background: #1f2a25;
 	border-color: #364640;
 	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
-html.dark .ns-image-tool:hover {
+html.dark .wysiwyg-editor :deep(.image-wrapper:has(img[data-ns-img-error="1"])) {
+	background: #1f2a25;
+	border-color: #364640;
+}
+html.dark .ns-image-icon:hover,
+html.dark .ns-image-chip:hover,
+html.dark .ns-diagram-menu-item:hover,
+html.dark .ns-diagram-menu-item:focus-visible {
 	background: rgba(255, 255, 255, 0.08);
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block .tools .tools-button-group button.ns-code-wrap.active) {
+	background: rgba(126, 176, 152, 0.18);
+	color: #a8d3bd;
+}
+html.dark .wysiwyg-editor :deep(.milkdown .milkdown-code-block.ns-diagram-card) {
+	--ns-diagram-head-bg: #232d28;
+	--ns-diagram-line: #2c373d;
+	--ns-diagram-panel-bg: #1b2227;
+	--ns-diagram-surface: #1b2227;
+	border-color: #2c373d;
+	background: #1b2227;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card.ns-diagram-fixed-height) {
+	background: #1b2227;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .ns-diagram-split-handle) {
+	background: #3a4740;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .ns-diagram-height) {
+	background: #3a4740;
+}
+html.dark .wysiwyg-editor :deep(.ns-diagram-title) {
+	color: #94a69b;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group > button) {
+	color: #b7c7be;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-diagram-card .tools .tools-button-group > button:hover) {
+	background: rgba(255, 255, 255, 0.08);
+	color: #a8d3bd;
+}
+html.dark .wysiwyg-editor :deep(.ns-diagram-empty) {
+	color: #94a69b;
+}
+html.dark .wysiwyg-editor :deep(.ns-diagram-error) {
+	color: #f08c8c;
+}
+html.dark .ns-diagram-menu-check,
+html.dark .ns-diagram-menu-back {
+	color: #a8d3bd;
+}
+html.dark .ns-image-icon.active {
+	background: rgba(126, 176, 152, 0.18);
+	color: #a8d3bd;
+}
+html.dark .ns-image-divider {
+	background: #364640;
+}
+html.dark .ns-image-divider-horizontal {
+	background: #364640;
+}
+html.dark .ns-image-section + .ns-image-section {
+	border-top-color: #364640;
+}
+html.dark .ns-image-row-danger,
+html.dark .ns-image-row-danger .ns-image-row-icon {
+	color: #f08c8c;
+}
+html.dark .ns-image-row-danger:hover {
+	background: rgba(240, 140, 140, 0.14);
+}
+html.dark .ns-image-info {
+	color: #a8b5ae;
 }
 html.dark .ns-image-handle {
 	background: #1f2a25;

@@ -1490,10 +1490,7 @@ onBeforeUnmount(() => {
 					</template>
 				</el-dropdown>
 			</template>
-			<template v-else>
-				<el-button text :icon="FolderOpened" @click="navOpen = true" aria-label="打开文件夹导航" />
-				<el-button text :icon="Plus" @click="newItem('note')" aria-label="新建笔记" />
-			</template>
+			<template v-else><el-button text :icon="FolderOpened" @click="navOpen = true" aria-label="打开文件夹导航" /> <el-button text :icon="Plus" @click="newItem('note')" aria-label="新建笔记" /></template>
 		</header>
 		<div v-if="isMobile && navOpen" class="mobile-nav-backdrop" @click="navOpen = false">
 		</div>
@@ -1708,7 +1705,7 @@ onBeforeUnmount(() => {
 						<div class="editor-title-meta">
 							<span v-if="docUpdatedAt">{{ docUpdatedAt }}</span>
 							<span>{{ content.length }} 字</span>
-							<span v-if="todoStats.total">待办 {{ todoStats.checked }}/{{ todoStats.total }}</span>
+							<span v-if="todoStats.total">待办 {{ todoStats.checked }} / {{ todoStats.total }}</span>
 							<span v-if="saveStatus">{{ saveStatus }}</span>
 						</div>
 						<MarkdownPreview :theme="editorTheme" editor-id="doc-preview" :model-value="content" />

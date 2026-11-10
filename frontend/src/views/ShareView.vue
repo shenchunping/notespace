@@ -80,10 +80,7 @@ onBeforeUnmount(() => {
 				<el-button text :icon="isDark ? Sunny : Moon" @click="toggleTheme" :aria-label="isDark ? '切换浅色模式' : '切换深色模式'" />
 			</header>
 			<template v-if="!loading">
-				<template v-if="note">
-					<h1 class="shared-note-title">{{ note.path.split('/').at(-1).replace(/\.md$/i, '') }}</h1>
-					<MarkdownPreview :theme="editorTheme" editor-id="shared-note" :model-value="content" />
-				</template>
+				<template v-if="note"><h1 class="shared-note-title">{{ note.path.split('/').at(-1).replace(/\.md$/i, '') }}</h1> <MarkdownPreview :theme="editorTheme" editor-id="shared-note" :model-value="content" /></template>
 				<section v-else-if="needsPassword" class="share-login" aria-label="分享密码验证">
 					<el-icon class="share-lock"><Lock /></el-icon>
 					<h2>这是一份私密分享</h2>

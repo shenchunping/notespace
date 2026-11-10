@@ -763,19 +763,36 @@ p {
 }
 .md-editor-preview p {
   margin: 0 0 var(--doc-paragraph-gap) !important;
+  padding: 4px 0 !important;
+}
+/* 编辑态首个块级元素没有上外边距，预览同样去掉 */
+.md-editor-preview > :first-child {
+  margin-top: 0 !important;
+}
+/* 图片 figure 会把外层段落自动闭合为空段落，隐藏它避免多出一段间距 */
+.md-editor-preview p:empty {
+  display: none;
+}
+/* 表格单元格内的空段落不能隐藏：编辑态空单元格自带一行高度，隐藏后预览表格会变矮 */
+.md-editor-preview :is(th, td) > p:empty {
+  display: block;
+  min-height: calc(var(--doc-line-height) * 1em);
 }
 .md-editor-preview :is(h1, h2, h3, h4, h5, h6) {
   font-weight: 600;
-  line-height: 1.35;
-  color: #2d3935;
+  line-height: 1.35 !important;
+  color: #2d3935 !important;
+  padding: 2px 0 !important;
 }
 .md-editor-preview h1 {
   font-size: var(--doc-h1) !important;
   margin: 1.6em 0 0.7em !important;
+  border-bottom: 0 !important;
 }
 .md-editor-preview h2 {
   font-size: var(--doc-h2) !important;
   margin: 1.4em 0 0.6em !important;
+  border-bottom: 0 !important;
 }
 .md-editor-preview h3 {
   font-size: var(--doc-h3) !important;
@@ -789,37 +806,40 @@ p {
   font-size: 15px !important;
   margin: 1em 0 0.4em !important;
 }
+/* 行内代码与编辑态保持一致：14px/20px、0 2px 内边距、4px 圆角 */
+.md-editor-preview :not(pre) > code {
+  display: inline-block;
+  padding: 0 2px !important;
+  border-radius: 4px !important;
+  font-family: Consolas, "Microsoft YaHei", monospace !important;
+  font-size: 87.5% !important;
+  line-height: 1.4286 !important;
+  color: #b0442f !important;
+  background-color: rgba(223, 231, 226, 0.6) !important;
+}
 .md-editor-preview blockquote {
-  margin: 0 0 var(--doc-paragraph-gap) !important;
-  padding: 4px 16px !important;
+  margin: 4px 0 !important;
+  padding: 0 0 0 13px !important;
   border-left: 3px solid #4d7260 !important;
-  background: #f7faf6;
-  border-radius: 0 7px 7px 0;
+  background: transparent;
+  border-radius: 0;
   color: #5d6f64;
 }
-/* 阅读态高亮块：浅色底 + 左侧同色竖条 + 图标（GitHub Alerts 配色） */
+/* 阅读态高亮块：浅色底 + 左侧同色竖条（与编辑态保持一致，不额外加图标） */
 .md-editor-preview .md-alert {
   --alert-accent: #0969da;
   --alert-bg: #ddf4ff;
   --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='8' cy='8' r='6.4'/%3E%3Cpath d='M8 7.2v4.2'/%3E%3Cpath d='M8 4.4v.9'/%3E%3C/svg%3E");
   position: relative;
-  margin: 0 0 var(--doc-paragraph-gap) !important;
-  padding: 10px 16px 10px 42px !important;
+  margin: 4px 0 !important;
+  padding: 6px 14px 6px 13px !important;
   border-left: 3px solid var(--alert-accent) !important;
   background: var(--alert-bg);
   border-radius: 0 8px 8px 0;
   color: #324a40;
 }
 .md-editor-preview .md-alert::before {
-  content: "";
-  position: absolute;
-  left: 16px;
-  top: 11px;
-  width: 16px;
-  height: 16px;
-  background: var(--alert-accent);
-  -webkit-mask: var(--alert-icon) center / contain no-repeat;
-  mask: var(--alert-icon) center / contain no-repeat;
+  display: none;
 }
 .md-editor-preview .md-alert-tip {
   --alert-accent: #1a7f37;
@@ -898,29 +918,175 @@ p {
 .md-editor-preview .katex {
   font-size: 1.05em;
 }
+/* 代码块与编辑态保持一致：16px/1.4、8px 16px 14px 内边距、无语言栏与行号 */
+.md-editor-preview .md-editor-code {
+  margin: 4px 0 !important;
+}
+.md-editor-preview .md-editor-code .md-editor-code-head {
+  display: none !important;
+}
+.md-editor-preview .md-editor-code-block-lines,
+.md-editor-preview .md-editor-code-line {
+  display: block !important;
+}
+.md-editor-preview .md-editor-code-line [data-line-number] {
+  display: none !important;
+}
+.md-editor-preview .md-editor-code-line {
+  padding: 0 !important;
+  min-height: 0 !important;
+}
 .md-editor-preview pre {
   background: #f7faf6 !important;
   border: 1px solid #edf1eb;
   border-radius: 7px;
-  padding: 10px 16px 14px !important;
+  margin: 0 !important;
+  padding: 8px 16px 14px !important;
+  font-size: var(--doc-font-size) !important;
+  line-height: 1.4 !important;
 }
+.md-editor-preview pre code {
+  padding: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  font-family: Consolas, "Microsoft YaHei", monospace !important;
+  font-size: var(--doc-font-size) !important;
+  line-height: 1.4 !important;
+  letter-spacing: normal !important;
+}
+/* 预览主题（github）会把表格改成收缩宽度、加斑马纹，这里统一回编辑态表格 */
 .md-editor-preview table {
+  display: table !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  table-layout: fixed;
+  border-collapse: collapse;
   border-color: #e5ece7 !important;
+  margin: 4px 0 !important;
+  overflow: visible !important;
 }
 .md-editor-preview :is(th, td) {
-  border-color: #e5ece7 !important;
+  padding: 8px 12px !important;
+  border: 1px solid #e5ece7 !important;
+  vertical-align: top;
 }
-.md-editor-preview th {
+.md-editor-preview :is(th, td) p {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+/* 编辑态单元格段落自带一行高度，预览空单元格需要补回同样高度 */
+.md-editor-preview :is(th, td):empty {
+  height: calc(var(--doc-line-height) * 1em + 17px);
+}
+.md-editor-preview th:not([style*="background"]) {
   background: #f5faf6 !important;
 }
+.md-editor-preview table tr,
+.md-editor-preview table tr:nth-child(2n) {
+  background: transparent !important;
+}
+/* 高级表格：基础内边距/边框/行高仍由普通表格规则承担，这里只覆盖高级属性，避免切换时视觉跳变 */
+/* 自适应：抵消列宽拖拽写入的内联像素宽度，colgroup 按比例收缩，不撑出纸面 */
+.markdown-area .milkdown table[data-ns-table="advanced"][data-width="full"],
+.md-editor-preview table[data-ns-table="advanced"][data-width="full"] {
+  width: 100% !important;
+  min-width: 100%;
+}
+/* 固定列宽：编辑态保持列宽（auto 布局下 colgroup 与内联宽度同样生效） */
+.markdown-area .milkdown table[data-ns-table="advanced"][data-width="fixed"] {
+  width: auto !important;
+  min-width: 0;
+}
+/* 固定列宽：预览态由表格自身横向滚动，不撑破纸面 */
+.md-editor-preview table[data-ns-table="advanced"][data-width="fixed"] {
+  display: block !important;
+  width: max-content !important;
+  max-width: 100% !important;
+  overflow-x: auto !important;
+}
+/* 无边框：只改边框色，保留 1px 边框占位，避免盒模型尺寸跳变 */
+.markdown-area .milkdown table[data-ns-table="advanced"][data-border="false"],
+.md-editor-preview table[data-ns-table="advanced"][data-border="false"] {
+  border-color: transparent !important;
+}
+.markdown-area .milkdown table[data-ns-table="advanced"][data-border="false"] :is(th, td),
+.md-editor-preview table[data-ns-table="advanced"][data-border="false"] :is(th, td) {
+  border-color: transparent !important;
+}
+/* 朴素配色：表头不高亮、行不斑马；单元格显式底色优先 */
+.markdown-area .milkdown table[data-ns-table="advanced"][data-color-scheme="plain"] th:not([style*="background"]),
+.md-editor-preview table[data-ns-table="advanced"][data-color-scheme="plain"] th:not([style*="background"]) {
+  background: transparent !important;
+}
+/* 斑马纹：预览态 tbody 从第 1 行起算；编辑态表头行也在 tbody 中，
+   有表头行（data-ns-header）时把奇偶起点后移一位，保证两侧斑马纹落在同一行 */
+.md-editor-preview table[data-ns-table="advanced"][data-color-scheme="zebra"] tbody tr:nth-child(even) td:not([style*="background"]),
+.markdown-area .milkdown table[data-ns-table="advanced"][data-color-scheme="zebra"]:not([data-ns-header="true"]) tbody tr:nth-child(even) td:not([style*="background"]) {
+  background-color: #f5faf6 !important;
+}
+.markdown-area .milkdown table[data-ns-table="advanced"][data-color-scheme="zebra"][data-ns-header="true"] tbody tr:nth-child(odd) td:not([style*="background"]) {
+  background-color: #f5faf6 !important;
+}
+/* 高级表格空段落与普通空单元格同高：编辑态空段落自带一行，预览态补回行高 */
+.md-editor-preview table[data-ns-table="advanced"] :is(th, td) > p:empty {
+  min-height: calc(var(--doc-line-height) * 1em);
+}
+/* 列表缩进与编辑态一致：24px 标记位 + 10px 间距 */
+.md-editor-preview :is(ul, ol) {
+  padding-inline-start: 34px !important;
+  margin: 0 !important;
+}
+/* 编辑态各层级列表都用实心圆点，抵消浏览器对嵌套 ul 的 circle/square 默认值 */
+.md-editor-preview ul ul,
+.md-editor-preview ul ul ul {
+  list-style-type: disc;
+}
+/* 编辑态列表项内含段落，逐项高度为上内边距 + 行高 + 段落间距与下内边距 */
+.md-editor-preview li {
+  padding: 4px 0 calc(var(--doc-paragraph-gap) + 4px);
+  margin: 0 !important;
+}
+.md-editor-preview li > p {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+/* 嵌套列表从父项段落底边距之后开始 */
+.md-editor-preview li > :is(ul, ol) {
+  margin-top: calc(var(--doc-paragraph-gap) + 4px) !important;
+}
+/* 含嵌套列表的项由末级项收尾，避免重复叠加间距 */
+.md-editor-preview li:has(> :is(ul, ol)) {
+  padding-bottom: 0;
+}
+/* 任务列表勾选框与编辑态 18px 图标对齐：可见方框左缘距文本 31px、上缘距行顶 7px */
+.md-editor-preview .task-list-item input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 3px 13px 0 -31px;
+  accent-color: #377d64;
+  vertical-align: top;
+}
+/* 与编辑态 hr 一致：13px 块内居中 1px 细线，不带额外外边距 */
 .md-editor-preview hr {
-  border: 0;
-  border-top: 1px solid #e5ece7;
-  margin: 1.4em 0;
+  height: 1px !important;
+  margin: 0 !important;
+  padding: 6px 0 !important;
+  border: 0 !important;
+  background-color: rgba(194, 206, 197, 0.2) !important;
+  background-clip: content-box;
 }
 .md-editor-preview img {
   max-width: 100%;
   border-radius: 7px;
+}
+.md-editor-preview figure {
+  margin: 0 auto var(--doc-paragraph-gap) !important;
+}
+/* 独占段落且无展示样式的图片：与编辑态一致居中显示 */
+.md-editor-preview p > img:only-child {
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
 }
 /* 预览链接卡片 */
 .md-editor-preview .link-card {
@@ -948,7 +1114,8 @@ p {
 }
 /* 预览图片图注 */
 .md-editor-preview .md-image-figure {
-  margin: 0 0 var(--doc-paragraph-gap);
+  /* 与编辑态一致：未设置对齐时图片块居中 */
+  margin: 0 auto var(--doc-paragraph-gap);
   text-align: center;
 }
 .md-editor-preview .md-image-figure figcaption {
@@ -1015,8 +1182,7 @@ p {
 .md-editor-preview .md-image-figure[style*="width"] .md-image-frame {
   width: 100%;
 }
-.md-editor-preview .md-image-figure[style*="width"] .ns-image,
-.md-editor-preview .md-image-figure .ns-image[style*="height"] {
+.md-editor-preview .md-image-figure[style*="width"] .ns-image {
   width: 100%;
   height: auto;
   object-fit: cover;
@@ -1271,6 +1437,47 @@ p {
   z-index: 5;
   background: #fdfefd;
   border-bottom-color: #edf1eb;
+  padding: 0 10px;
+  height: auto;
+  min-height: 36px;
+}
+/* 顶部格式工具栏对齐语雀：16px 图标、26px 按钮、13px 标题选择器 */
+.markdown-area .milkdown .milkdown-top-bar .top-bar-inner {
+  gap: 0;
+}
+.markdown-area .milkdown .milkdown-top-bar .top-bar-item {
+  width: 26px;
+  height: 26px;
+  margin: 2px 1px;
+  padding: 5px;
+  border-radius: 4px;
+}
+.markdown-area .milkdown .milkdown-top-bar .top-bar-item .milkdown-icon,
+.markdown-area .milkdown .milkdown-top-bar .top-bar-item .milkdown-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.markdown-area .milkdown .milkdown-top-bar .top-bar-heading-selector {
+  padding: 2px 4px;
+}
+.markdown-area .milkdown .milkdown-top-bar .top-bar-heading-button {
+  height: 26px;
+  padding: 3px 4px 3px 8px;
+}
+.markdown-area .milkdown .milkdown-top-bar .top-bar-heading-button .top-bar-heading-label {
+  width: auto;
+  min-width: 52px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.markdown-area .milkdown .milkdown-top-bar .top-bar-chevron .milkdown-icon,
+.markdown-area .milkdown .milkdown-top-bar .top-bar-chevron svg {
+  width: 12px;
+  height: 12px;
+}
+.markdown-area .milkdown .milkdown-top-bar .top-bar-divider {
+  height: 14px;
+  margin: 0 3px;
 }
 .markdown-area .milkdown .milkdown-code-block {
   background: #f7faf6;
@@ -1298,12 +1505,21 @@ p {
   padding: 8px 12px;
   border: 1px solid #e5ece7;
 }
+/* 表格单元格内段落不再叠加段落间距，保证行高与预览一致 */
+.markdown-area .milkdown .ProseMirror :is(th, td) p {
+  margin: 0;
+  padding: 0;
+}
 /* 斜杠菜单：对齐语雀，常用块为图标网格，「基础」为双列卡片 */
 .markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact {
   width: 300px;
   max-width: calc(100vw - 48px);
+  /* 菜单高度超出视口时改为内部滚动，避免底部内容被遮挡 */
+  max-height: calc(100dvh - 24px);
   border-radius: 12px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .markdown-area .milkdown .milkdown-slash-menu.slash-menu-compact .tab-group {
   display: none;
@@ -1486,7 +1702,6 @@ p {
   overflow-y: hidden;
 }
 .markdown-area .milkdown .milkdown-slash-menu {
-  max-height: none;
   z-index: 30;
   border: 1px solid #edf0eb;
 }
@@ -2108,10 +2323,13 @@ html.dark .focus-exit .el-button {
   .public-header .el-tag {
     font-size: 11px;
   }
-  .public-page .md-editor-preview table {
-    display: block;
-    max-width: 100%;
-    overflow-x: auto;
+  /* 窄屏预览：表格自身横向滚动。基础规则里的 display: table !important 会压制
+     display: block，导致 overflow-x 失效，这里需同步加固；历史版本/回收站预览共用同一容器。 */
+  .md-editor-preview table {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
   }
   .public-page .md-editor-preview pre {
     max-width: 100%;
@@ -2189,10 +2407,10 @@ html.dark .focus-exit .el-button {
   z-index: 2;
 }
 
-/* PlantUML 图块：承载加载、图形与错误三种状态，宽度不超过预览区。 */
-.plantuml-block {
+/* 文本绘图图块：承载加载、图形与错误三种状态，宽度与编辑态卡片一致铺满正文。 */
+.ns-diagram {
   display: block;
-  width: fit-content;
+  width: 100%;
   max-width: 100%;
   margin: 18px auto;
   padding: 16px 20px;
@@ -2202,7 +2420,7 @@ html.dark .focus-exit .el-button {
   overflow-x: auto;
   text-align: center;
 }
-.plantuml-loading {
+.ns-diagram-loading {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2210,7 +2428,7 @@ html.dark .focus-exit .el-button {
   font-size: 13px;
   line-height: 1.6;
 }
-.plantuml-loading::before {
+.ns-diagram-loading::before {
   content: "";
   flex-shrink: 0;
   width: 12px;
@@ -2218,35 +2436,47 @@ html.dark .focus-exit .el-button {
   border: 2px solid #d7e3db;
   border-top-color: #4d8b70;
   border-radius: 50%;
-  animation: plantuml-spin 0.8s linear infinite;
+  animation: ns-diagram-spin 0.8s linear infinite;
 }
-@keyframes plantuml-spin {
+@keyframes ns-diagram-spin {
   to {
     transform: rotate(360deg);
   }
 }
-.plantuml-block .plantuml-figure {
+.ns-diagram .ns-diagram-figure {
   display: inline-block;
   margin: 0;
   max-width: 100%;
 }
-.plantuml-block svg {
+/* 阅读态固定高度：图形与错误信息整体居中，超高时滚动。 */
+.ns-diagram.ns-diagram-has-height {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+.ns-diagram.ns-diagram-has-height .ns-diagram-figure {
+  flex: none;
+  margin: auto;
+}
+.ns-diagram svg {
   display: block;
   height: auto;
+  max-width: 100%;
 }
-.plantuml-block-error {
+.ns-diagram.is-error {
   color: #c15e5e;
   font-size: 12px;
   line-height: 1.7;
   text-align: left;
 }
-.plantuml-error {
+.ns-diagram-error {
   margin: 0 0 8px;
   color: #c15e5e;
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.plantuml-source {
+.ns-diagram-source {
   margin: 0;
   max-height: 320px;
   overflow: auto;
@@ -2262,11 +2492,11 @@ html.dark .focus-exit .el-button {
 }
 
 @media (max-width: 800px) {
-  .plantuml-block {
+  .ns-diagram {
     margin: 14px auto;
     padding: 12px;
   }
-  .plantuml-source {
+  .ns-diagram-source {
     max-height: 240px;
   }
 }
@@ -2470,16 +2700,43 @@ html.dark .md-editor-preview :is(.hljs-title, .hljs-section, .hljs-built_in) { c
 html.dark .md-editor-preview :is(.hljs-type, .hljs-params) { color: #ffa657; }
 html.dark .md-editor-preview .hljs-addition { color: #aff5b4; background: #20352a; }
 html.dark .md-editor-preview .hljs-deletion { color: #ffdcd7; background: #44282a; }
+html.dark .md-editor-preview :not(pre) > code {
+  color: #ff9f8f !important;
+  background-color: rgba(48, 59, 53, 0.6) !important;
+}
 html.dark .md-editor-preview blockquote {
-  background: #252e30;
+  background: transparent;
   border-left-color: #70b99a !important;
   color: #a7b6ac;
 }
 html.dark .md-editor-preview pre { background: #171e23 !important; border-color: #303b35; }
 html.dark .md-editor-preview :is(th, td) { border-color: #303b35 !important; }
-html.dark .md-editor-preview th { background: #252e30 !important; }
+html.dark .md-editor-preview th:not([style*="background"]) { background: #252e30 !important; }
+/* 高级表格深色：斑马纹、朴素表头与无边框在深色下保持协调；单元格显式底色优先 */
+html.dark .md-editor-preview table[data-ns-table="advanced"][data-color-scheme="zebra"] tbody tr:nth-child(even) td:not([style*="background"]),
+html.dark .markdown-area .milkdown table[data-ns-table="advanced"][data-color-scheme="zebra"]:not([data-ns-header="true"]) tbody tr:nth-child(even) td:not([style*="background"]) {
+  background-color: #252e30 !important;
+}
+html.dark .markdown-area .milkdown table[data-ns-table="advanced"][data-color-scheme="zebra"][data-ns-header="true"] tbody tr:nth-child(odd) td:not([style*="background"]) {
+  background-color: #252e30 !important;
+}
+html.dark .markdown-area .milkdown table[data-ns-table="advanced"][data-color-scheme="plain"] th:not([style*="background"]),
+html.dark .md-editor-preview table[data-ns-table="advanced"][data-color-scheme="plain"] th:not([style*="background"]) {
+  background: transparent !important;
+}
+html.dark .markdown-area .milkdown table[data-ns-table="advanced"][data-border="false"],
+html.dark .md-editor-preview table[data-ns-table="advanced"][data-border="false"],
+html.dark .markdown-area .milkdown table[data-ns-table="advanced"][data-border="false"] :is(th, td),
+html.dark .md-editor-preview table[data-ns-table="advanced"][data-border="false"] :is(th, td) {
+  border-color: transparent !important;
+}
+/* 深色模式下单元格显式底色多为浅色，文字改回深色保证对比度 */
+html.dark .md-editor-preview :is(th, td)[style*="background"],
+html.dark .markdown-area .milkdown :is(th, td)[style*="background"] {
+  color: #1f2329;
+}
 html.dark .md-editor-preview :is(h1, h2, h3, h4, h5, h6) { color: #dce5df; }
-html.dark .md-editor-preview hr { border-top-color: #303b35; }
+html.dark .md-editor-preview hr { background-color: #303b35; }
 html.dark .md-editor-preview .md-alert {
   --alert-accent: #4493f8;
   --alert-bg: #0d2d4a;
@@ -2573,21 +2830,21 @@ html.dark .markdown-area .milkdown .ProseMirror blockquote.md-collapse-edit {
   color: #c3d0c8;
 }
 html.dark .markdown-area .milkdown .ProseMirror blockquote.md-collapse-edit::after { color: #7d8f85; }
-html.dark .plantuml-block {
+html.dark .ns-diagram {
   border-color: #2c373d;
   background: #1b2227;
 }
-html.dark :is(.plantuml-block[data-plantuml-state="pending"], .plantuml-loading) {
+html.dark :is(.ns-diagram[data-diagram-state="pending"], .ns-diagram-loading) {
   color: #94a69b;
 }
-html.dark .plantuml-loading::before {
+html.dark .ns-diagram-loading::before {
   border-color: #33434a;
   border-top-color: #8acbae;
 }
-html.dark :is(.plantuml-block-error, .plantuml-error) {
+html.dark :is(.ns-diagram.is-error, .ns-diagram-error) {
   color: #f08c8c;
 }
-html.dark .plantuml-source {
+html.dark .ns-diagram-source {
   border: 1px solid #2c373d;
   background: #171e23;
   color: #c9d1d9;

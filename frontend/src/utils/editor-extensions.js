@@ -1,4 +1,4 @@
-import { plantUmlPlugin } from "./plantuml.js";
+import { diagramPlugin } from "./diagrams.js";
 import { createLinkCardPlugin, escapeHtml } from "./link-card.js";
 import { parseAttachmentUrl, formatFileSize } from "./attachments.js";
 import {
@@ -23,7 +23,7 @@ export const customSlashItems = [
 	{ id: "alert", group: "advanced", label: "高亮块", icon: alertIcon },
 	{ id: "collapse", group: "advanced", label: "折叠块", icon: collapseIcon },
 	{ id: "attachment", group: "advanced", label: "附件", icon: attachmentIcon },
-	{ id: "plantuml", group: "advanced", label: "文本绘图", icon: umlIcon },
+	{ id: "diagram", group: "advanced", label: "文本绘图", icon: umlIcon },
 	{ id: "file", group: "insert", label: "本地文件", icon: fileIcon },
 	{ id: "audio", group: "insert", label: "本地音频", icon: audioIcon },
 	{ id: "video", group: "insert", label: "本地视频", icon: videoIcon },
@@ -148,9 +148,10 @@ export function createAttachmentCardPlugin(md) {
 	return md;
 }
 
-export const ALERT_TYPE_PATTERN = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*/i;
+// 预览端 markdown-it 会把非链接的 [ 转义为 \[，因此模式需兼容前导反斜杠。
+export const ALERT_TYPE_PATTERN = /^\\?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*/i;
 export const COLLAPSE_MARKER = "[!COLLAPSE]";
-const COLLAPSE_PATTERN = /^\[!COLLAPSE\][ \t]*([^\n]*)(?:\n|$)/i;
+const COLLAPSE_PATTERN = /^\\?\[!COLLAPSE\][ \t]*([^\n]*)(?:\n|$)/i;
 
 // 用深度计数配对引用块，忽略嵌套层级差异。
 function blockquotePairs(tokens) {
@@ -240,7 +241,7 @@ export function createAlertPlugin(md) {
 		});
 		removals.sort((a, b) => b - a).forEach((start) => tokens.splice(start, 3));
 	};
-	md.core.ruler.after("inline", "md_alert", alertRule);
+	md.core.ruler.push("md_alert", alertRule);
 	md.renderer.rules.md_alert_open = (tokens, index) => {
 		const token = tokens[index];
 		return `<div class="${token.attrGet("class")}" data-alert="${token.attrGet("data-alert")}">`;
@@ -273,7 +274,7 @@ export function createCollapsePlugin(md) {
 		});
 		removals.sort((a, b) => b - a).forEach((start) => tokens.splice(start, 3));
 	};
-	md.core.ruler.after("inline", "md_collapse", collapseRule);
+	md.core.ruler.push("md_collapse", collapseRule);
 	md.renderer.rules.md_collapse_open = (tokens, index) => {
 		const title = tokens[index].meta?.title || "";
 		return `<details open class="md-collapse"><summary>${md.utils.escapeHtml(title)}</summary><div class="md-collapse-body">`;
@@ -283,7 +284,7 @@ export function createCollapsePlugin(md) {
 }
 
 export const previewPlugins = [
-	{ type: "plantuml", plugin: plantUmlPlugin, options: {} },
+	{ type: "diagram", plugin: diagramPlugin, options: {} },
 	{ type: "link-card", plugin: createLinkCardPlugin, options: {} },
 	{ type: "image-caption", plugin: createImageCaptionPlugin, options: {} },
 	{ type: "ns-attachment", plugin: createAttachmentCardPlugin, options: {} },
