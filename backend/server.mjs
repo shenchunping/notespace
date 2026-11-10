@@ -1,4 +1,5 @@
 import http from "node:http";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,19 +92,58 @@ const clientContent = (value) => typeof value === "string" && basePath
 const storedContent = (value) => typeof value === "string" && basePath
   ? value.replaceAll(basePath + "/api/attachments/", "/api/attachments/")
   : value;
-async function file(res, target, type = "application/octet-stream", download, cache) {
-  const data = await fs.readFile(target);
-  res.writeHead(200, {
+async function file(res, target, type = "application/octet-stream", download, cache, req) {
+  const { size } = await fs.stat(target);
+  const headers = {
     "Content-Type": type,
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": cache || "no-store",
+    "Accept-Ranges": "bytes",
     ...(download
       ? {
           "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(download)}`,
         }
       : {}),
-  });
-  res.end(data);
+  };
+  if (req?.method === "HEAD") {
+    res.writeHead(200, { ...headers, "Content-Length": size });
+    return res.end();
+  }
+  const send = (status, start, end, extra) => {
+    res.writeHead(status, {
+      ...headers,
+      ...extra,
+      "Content-Length": end - start + 1,
+    });
+    const stream = createReadStream(target, { start, end });
+    stream.on("error", () => res.destroy());
+    res.on("close", () => stream.destroy());
+    stream.pipe(res);
+  };
+  const range = req?.headers?.range;
+  if (!range) {
+    if (!size) {
+      res.writeHead(200, { ...headers, "Content-Length": 0 });
+      return res.end();
+    }
+    return send(200, 0, size - 1);
+  }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim()),
+    invalid = () => {
+      res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}` });
+      return res.end();
+    };
+  if (!match || (!match[1] && !match[2])) return invalid();
+  let start, end;
+  if (!match[1]) {
+    start = Math.max(size - Number(match[2]), 0);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  }
+  if (start >= size || start > end) return invalid();
+  return send(206, start, end, { "Content-Range": `bytes ${start}-${end}/${size}` });
 }
 function limited(req, bucket = "login", limit = 15) {
   const key = bucket + ":" + (socketPath ? (req.headers["x-trim-userid"] || "public") : req.socket.remoteAddress),
@@ -133,7 +173,7 @@ async function handle(req, res, publicOnly = false) {
   if (publicOnly) {
     const allowed = /^\/s\/[a-f0-9]{48}\/?$/.test(route) || isPublicShareRoute(route) || /^\/assets\/[A-Za-z0-9_.-]+$/.test(route);
     if (!allowed) return json(res, 404, { error: "分享入口不提供此功能" });
-    if (req.method !== "GET") return json(res, 405, { error: "分享入口仅允许只读访问" });
+    if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "分享入口仅允许只读访问" });
     for (const name of Object.keys(req.headers))
       if (name.startsWith("x-trim-") || ["cookie", "authorization", "x-notespace-health"].includes(name)) delete req.headers[name];
   }
@@ -153,7 +193,7 @@ async function handle(req, res, publicOnly = false) {
     const staticAsset = route.startsWith("/assets/");
     if (!sharePage && !staticAsset) workspaces.requireUser(req);
   }
-  if (isPublicShareRoute(route) && req.method !== "GET")
+  if (isPublicShareRoute(route) && req.method !== "GET" && req.method !== "HEAD")
     return json(res, 405, { error: "分享接口仅允许只读访问" });
   const { uid, root, notes, meta, trash, assets, database, config, resources, save, shareSecrets } =
     await workspaces.forRequest(req, route);
@@ -235,7 +275,7 @@ async function handle(req, res, publicOnly = false) {
       const original =
         config.attachments.find((a) => a.url === "/api/attachments/" + name)
           ?.name || name;
-      return file(res, await safePath(assets, name), mime(name), original);
+      return file(res, await safePath(assets, name), mime(name), original, undefined, req);
     }
     return json(res, 200, { path: share.path, content: clientContent(content) });
   }
@@ -315,7 +355,7 @@ async function handle(req, res, publicOnly = false) {
         );
       return json(res, 200, { ...version, content: clientContent(version.content) });
     }
-    if (route.startsWith("/api/attachments/") && req.method === "GET") {
+    if (route.startsWith("/api/attachments/") && (req.method === "GET" || req.method === "HEAD")) {
       const name = decodeURIComponent(route.split("/").at(-1));
       resources.requireAttachment("/api/attachments/" + name, token);
       const original =
@@ -326,6 +366,8 @@ async function handle(req, res, publicOnly = false) {
         await safePath(assets, name),
         mime(name),
         url.searchParams.get("download") === "1" ? original : undefined,
+        undefined,
+        req,
       );
     }
     const binaryUpload = route === "/api/attachment" && req.method === "POST" && req.headers["content-type"] === "application/octet-stream";
@@ -549,7 +591,7 @@ async function handle(req, res, publicOnly = false) {
       ? "public, max-age=31536000, immutable"
       : undefined;
   try {
-    return await file(res, target, mime(target), undefined, cache);
+    return await file(res, target, mime(target), undefined, cache, req);
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
     if (path.extname(relative)) return json(res, 404, { error: "文件不存在" });
@@ -557,6 +599,9 @@ async function handle(req, res, publicOnly = false) {
       res,
       path.join(publicDir, "index.html"),
       "text/html; charset=utf-8",
+      undefined,
+      undefined,
+      req,
     );
   }
 }
@@ -572,6 +617,26 @@ function mime(name) {
       ".webp": "image/webp",
       ".gif": "image/gif",
       ".ico": "image/x-icon",
+      ".svg": "image/svg+xml",
+      ".mp3": "audio/mpeg",
+      ".wav": "audio/wav",
+      ".ogg": "audio/ogg",
+      ".oga": "audio/ogg",
+      ".m4a": "audio/mp4",
+      ".aac": "audio/aac",
+      ".flac": "audio/flac",
+      ".opus": "audio/opus",
+      ".mp4": "video/mp4",
+      ".webm": "video/webm",
+      ".mov": "video/quicktime",
+      ".ogv": "video/ogg",
+      ".m4v": "video/x-m4v",
+      ".pdf": "application/pdf",
+      ".txt": "text/plain; charset=utf-8",
+      ".md": "text/markdown; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".csv": "text/csv; charset=utf-8",
+      ".zip": "application/zip",
     }[path.extname(name)] || "application/octet-stream"
   );
 }

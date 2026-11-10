@@ -8,16 +8,19 @@ import { $prose, insert, replaceAll } from "@milkdown/kit/utils";
 import { blockquoteSchema, clearTextInCurrentBlockCommand, codeBlockSchema, headingSchema, paragraphSchema, setBlockTypeCommand, wrapInBlockTypeCommand } from "@milkdown/kit/preset/commonmark";
 import { redoCommand, undoCommand } from "@milkdown/kit/plugin/history";
 import { DOMParser as ProseDOMParser, Fragment, Slice } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
+import { NodeSelection, Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { Bottom, ChatLineSquare, CopyDocument, Delete, Document, Top } from "@element-plus/icons-vue";
 import { EditorView } from "@codemirror/view";
 import ContextMenu from "./ContextMenu.vue";
+import EmojiPicker from "./EmojiPicker.vue";
 import { ALERT_TYPE_PATTERN, COLLAPSE_MARKER, customSlashItems } from "../utils/editor-extensions.js";
 import { countTaskItems } from "../utils/markdown-headings.js";
 import { isLinkCardUrl, linkCardInfo } from "../utils/link-card.js";
 import { listFoldPlugin } from "../utils/list-fold.js";
 import { extractPastedHtml } from "../utils/paste-clean.js";
+import { parseAttachmentUrl, withFileSize } from "../utils/attachments.js";
+import { IMAGE_WIDTH_PRESETS, hasImageStyle, imageStyleClassList, parseImageStyle, withImageStyle } from "../utils/image-style.js";
 
 const props = defineProps({
 	modelValue: { type: String, default: "" },
@@ -42,6 +45,14 @@ const headingOptions = [
 	{ label: "六级标题", level: 6 },
 ];
 
+const statusOptions = [
+	{ emoji: "⚪", label: "未开始" },
+	{ emoji: "🔵", label: "进行中" },
+	{ emoji: "🟢", label: "已完成" },
+	{ emoji: "🔴", label: "阻塞" },
+	{ emoji: "⚫", label: "取消" },
+];
+
 const undoIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.4-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg>`;
 const redoIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16a8 8 0 0 1 7.6-5.5c1.95 0 3.72.72 5.11 1.88L13 16h9V7l-3.6 3.6z"/></svg>`;
 const clearFormatIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M5 4h14v2.5h-5.6V17h-2.8V6.5H5V4Z"/><path fill="currentColor" d="M3.7 3.3 2.3 4.7l16 16 1.4-1.4-16-16Z"/></svg>`;
@@ -53,6 +64,16 @@ const titleHost = ref(null);
 const titleEl = ref(null);
 const blockMenu = ref(null);
 const codeFullscreen = ref(false);
+const imageMenu = ref(null);
+const emojiMenu = ref(null);
+const statusMenu = ref(null);
+const statusMenuEl = ref(null);
+const imageLightbox = ref("");
+const imageWidthValue = ref("");
+const imageWidthUnit = ref("%");
+const imageHeightValue = ref("");
+const imageRatioValue = ref("");
+const imagePosValue = ref("c");
 let crepe = null;
 let editorView = null;
 let proseEl = null;
@@ -64,6 +85,59 @@ let disposed = false;
 let ready = false;
 let slashMenuObserver = null;
 let menuWaitObserver = null;
+let activeImagePos = null;
+let imageResize = null;
+let slashUploading = false;
+
+const IMAGE_NODE_NAMES = new Set(["image", "image-block"]);
+const IMAGE_POSITION_CSS = { t: "top", c: "center", b: "bottom", l: "left", r: "right" };
+const IMAGE_RATIO_CSS = { "1x1": "1/1", "4x3": "4/3", "16x9": "16/9", "3x4": "3/4" };
+const IMAGE_RATIO_OPTIONS = [
+	{ value: "", label: "原始" },
+	{ value: "1x1", label: "1:1" },
+	{ value: "4x3", label: "4:3" },
+	{ value: "16x9", label: "16:9" },
+	{ value: "3x4", label: "3:4" },
+];
+const IMAGE_POS_OPTIONS = [
+	{ value: "t", label: "上" },
+	{ value: "c", label: "中" },
+	{ value: "b", label: "下" },
+	{ value: "l", label: "左" },
+	{ value: "r", label: "右" },
+];
+const IMAGE_HANDLE_CORNERS = ["nw", "ne", "sw", "se"];
+
+function isImageNode(node) {
+	return !!node && IMAGE_NODE_NAMES.has(node.type.name);
+}
+
+function imageStyleOf(node) {
+	return parseImageStyle(node?.attrs?.src || "").style;
+}
+
+function editorImageStyle(style) {
+	const parts = [];
+	if (style.width) {
+		parts.push(`width:${style.width.value}${style.width.unit}`);
+		parts.push("max-width:100%");
+		parts.push("--ns-img-width:1");
+	}
+	if (style.height != null) {
+		parts.push(`height:${style.height}px`);
+		parts.push(`--ns-img-height:${style.height}px`);
+	}
+	if (style.ratio) {
+		parts.push(`--ns-img-ratio:${IMAGE_RATIO_CSS[style.ratio]}`);
+		if (!style.width) {
+			parts.push("width:100%");
+			parts.push("--ns-img-width:1");
+		}
+	}
+	if (style.pos) parts.push(`--ns-img-pos:${IMAGE_POSITION_CSS[style.pos]}`);
+	if (style.rot != null) parts.push(`--ns-img-rot:${style.rot}deg`);
+	return parts.join(";");
+}
 
 const codeFullscreenKey = new PluginKey("codeFullscreen");
 const codeFullscreenPlugin = $prose(
@@ -173,6 +247,135 @@ const cardMarkerPlugin = $prose(
 		}),
 );
 
+// 编辑态按 #ns-img 片段实时映射图片样式，避免改动 Crepe 内置图片 node view。
+const imageStylePlugin = $prose(
+	() =>
+		new Plugin({
+			props: {
+				decorations(state) {
+					const decorations = [];
+					state.doc.descendants((node, pos) => {
+						if (!isImageNode(node)) return;
+						const { style } = parseImageStyle(node.attrs.src || "");
+						if (!hasImageStyle(style)) return;
+						const classes = ["ns-editor-image", ...imageStyleClassList(style)].join(" ");
+						decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: classes, style: editorImageStyle(style) }));
+					});
+					return decorations.length ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
+				},
+			},
+		}),
+);
+
+function imageDomRect(el) {
+	const image = el.matches("img") ? el : el.querySelector("img");
+	return (image || el).getBoundingClientRect();
+}
+
+function setImageMenu(view, selection) {
+	const pos = selection.from;
+	const node = selection.node;
+	const dom = view.nodeDOM(pos);
+	const el = dom instanceof Element ? dom : null;
+	if (!el) {
+		clearImageMenu();
+		return;
+	}
+	const rect = imageDomRect(el);
+	const style = imageStyleOf(node);
+	imageMenu.value = {
+		pos,
+		x: rect.left,
+		y: rect.bottom + 8,
+		width: rect.width,
+		height: rect.height,
+		top: rect.top,
+		bottom: rect.bottom,
+		left: rect.left,
+		right: rect.right,
+		src: node.attrs.src || "",
+		alt: style.alt || node.attrs.alt || "",
+		title: node.type.name === "image-block" ? node.attrs.caption || "" : node.attrs.title || "",
+		style,
+	};
+	if (activeImagePos !== pos) {
+		activeImagePos = pos;
+		imageWidthValue.value = style.width ? style.width.value : "";
+		imageWidthUnit.value = style.width ? style.width.unit : "%";
+		imageHeightValue.value = style.height != null ? style.height : "";
+		imageRatioValue.value = style.ratio || "";
+		imagePosValue.value = style.pos || "c";
+	}
+}
+
+function clearImageMenu() {
+	imageMenu.value = null;
+	activeImagePos = null;
+}
+
+const imageMenuKey = new PluginKey("imageMenu");
+const imageMenuPlugin = $prose(
+	() =>
+		new Plugin({
+			key: imageMenuKey,
+			props: {
+				dblclick(view, event) {
+					const target = event.target instanceof Element ? event.target.closest("img") : null;
+					if (!target || target.closest(".katex")) return false;
+					const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
+					if (!hit) return false;
+					const pos = isImageNode(view.state.doc.nodeAt(hit.pos)) ? hit.pos : hit.pos - 1;
+					const node = view.state.doc.nodeAt(pos);
+					if (!isImageNode(node)) return false;
+					const src = parseImageStyle(node.attrs.src || "").base;
+					if (src) imageLightbox.value = src;
+					return false;
+				},
+			},
+			view() {
+				return {
+					update(view) {
+						const { selection } = view.state;
+						if (selection instanceof NodeSelection && isImageNode(selection.node)) {
+							setImageMenu(view, selection);
+						} else if (imageMenu.value) {
+							clearImageMenu();
+						}
+					},
+					destroy() {
+						clearImageMenu();
+					},
+				};
+			},
+		}),
+);
+
+// 附件链接在编辑态加图标标记，点击行为仍由链接 mark 负责。
+const attachmentLinkPlugin = $prose(
+	() =>
+		new Plugin({
+			props: {
+				decorations(state) {
+					const decorations = [];
+					state.doc.descendants((node, pos) => {
+						if (!node.isText) return;
+						const link = node.marks.find((mark) => mark.type.name === "link");
+						if (!link) return;
+						const info = parseAttachmentUrl(link.attrs.href || "", node.text || "");
+						if (!info || !["file", "audio", "video"].includes(info.kind)) return;
+						decorations.push(
+							Decoration.inline(pos, pos + node.nodeSize, {
+								class: "ns-attachment-link",
+								"data-ext": String(info.ext || "file").toUpperCase(),
+							}),
+						);
+					});
+					return decorations.length ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
+				},
+			},
+		}),
+);
+
 const todoStats = computed(() => countTaskItems(props.modelValue));
 
 function sanitizeLabel(name) {
@@ -242,6 +445,299 @@ function clearFormat(ctx) {
 	view.focus();
 }
 
+function imageNodeAt(view, pos) {
+	const node = pos == null ? null : view.state.doc.nodeAt(pos);
+	return isImageNode(node) ? node : null;
+}
+
+function commitImageNode(view, pos, attrs) {
+	const tr = view.state.tr.setNodeMarkup(pos, undefined, attrs);
+	tr.setSelection(NodeSelection.create(tr.doc, pos));
+	view.dispatch(tr);
+}
+
+function runImageCommand(handler, pos = imageMenu.value?.pos) {
+	if (!crepe || !ready || disposed || pos == null) return;
+	crepe.editor.action((ctx) => {
+		const view = ctx.get(editorViewCtx);
+		const node = imageNodeAt(view, pos);
+		if (node) handler(view, node, pos);
+	});
+}
+
+function applyImageStylePatch(patch, pos = imageMenu.value?.pos) {
+	runImageCommand((view, node, nodePos) => {
+		const src = withImageStyle(node.attrs.src || "", patch);
+		commitImageNode(view, nodePos, { ...node.attrs, src });
+	}, pos);
+}
+
+function applyImageWidthPreset(percent) {
+	applyImageStylePatch({ width: { value: percent, unit: "%" } });
+}
+
+function applyOriginalImageWidth() {
+	applyImageStylePatch({ width: null });
+}
+
+function applyCustomImageWidth() {
+	const unit = imageWidthUnit.value === "px" ? "px" : "%";
+	const value = Number(imageWidthValue.value);
+	if (!Number.isFinite(value) || value <= 0) return;
+	const max = unit === "%" ? 100 : 4000;
+	applyImageStylePatch({ width: { value: Math.min(Math.round(value), max), unit } });
+}
+
+function applyCustomImageHeight() {
+	const raw = String(imageHeightValue.value ?? "").trim();
+	if (!raw) {
+		applyImageStylePatch({ height: null });
+		return;
+	}
+	const value = Number(raw);
+	if (!Number.isFinite(value) || value <= 0) return;
+	applyImageStylePatch({ height: Math.min(Math.round(value), 4000) });
+}
+
+function setImageAlign(align) {
+	applyImageStylePatch({ align });
+}
+
+function toggleImageBorder() {
+	applyImageStylePatch({ border: !imageMenu.value?.style?.border });
+}
+
+function toggleImageShadow() {
+	applyImageStylePatch({ shadow: !imageMenu.value?.style?.shadow });
+}
+
+function setImageRatio() {
+	applyImageStylePatch({ ratio: imageRatioValue.value || null });
+}
+
+function setImagePos() {
+	const value = imagePosValue.value;
+	applyImageStylePatch({ pos: value && value !== "c" ? value : null });
+}
+
+function rotateImage() {
+	const current = imageMenu.value?.style?.rot ?? null;
+	const next = current == null ? 90 : current === 90 ? 180 : current === 180 ? 270 : null;
+	applyImageStylePatch({ rot: next });
+}
+
+function resetImageSize() {
+	applyImageStylePatch({
+		width: null,
+		height: null,
+		align: null,
+		border: false,
+		shadow: false,
+		ratio: null,
+		pos: null,
+		rot: null,
+	});
+	imageWidthValue.value = "";
+	imageWidthUnit.value = "%";
+	imageHeightValue.value = "";
+	imageRatioValue.value = "";
+	imagePosValue.value = "c";
+}
+
+function promptImageAlt() {
+	const current = imageMenu.value?.style?.alt || "";
+	const value = window.prompt("图片替代文本（Alt）（留空清除）", current);
+	if (value === null) return;
+	applyImageStylePatch({ alt: value.trim() || null });
+}
+
+function promptImageTitle() {
+	runImageCommand((view, node, pos) => {
+		const key = node.type.name === "image-block" ? "caption" : "title";
+		const value = window.prompt("图片图注（留空清除）", node.attrs[key] || "");
+		if (value === null) return;
+		commitImageNode(view, pos, { ...node.attrs, [key]: value.trim() });
+	});
+}
+
+function promptImageLink() {
+	const current = imageMenu.value?.style?.link || "";
+	const value = window.prompt("图片链接（留空清除）", current);
+	if (value === null) return;
+	applyImageStylePatch({ link: value.trim() || null });
+}
+
+function replaceImage() {
+	const menu = imageMenu.value;
+	if (!menu || typeof props.uploadImage !== "function") return;
+	const input = document.createElement("input");
+	input.type = "file";
+	input.accept = "image/*";
+	input.addEventListener("change", async () => {
+		const file = input.files?.[0];
+		if (!file) return;
+		const result = await props.uploadImage(file).catch(() => null);
+		if (!result?.url || disposed) return;
+		const oldStyle = parseImageStyle(menu.src).style;
+		const nextSrc = withImageStyle(result.url, oldStyle);
+		runImageCommand((view, node, pos) => commitImageNode(view, pos, { ...node.attrs, src: nextSrc }), menu.pos);
+	});
+	input.click();
+}
+
+function openImageLightbox() {
+	const src = imageMenu.value?.src;
+	if (!src) return;
+	imageLightbox.value = parseImageStyle(src).base;
+}
+
+function closeImageLightbox() {
+	imageLightbox.value = "";
+}
+
+function refreshImageMenuPosition() {
+	if (!imageMenu.value || !editorView) return;
+	const el = editorView.nodeDOM(imageMenu.value.pos);
+	if (!(el instanceof Element)) {
+		clearImageMenu();
+		return;
+	}
+	const rect = imageDomRect(el);
+	imageMenu.value = {
+		...imageMenu.value,
+		x: rect.left,
+		y: rect.bottom + 8,
+		width: rect.width,
+		height: rect.height,
+		top: rect.top,
+		bottom: rect.bottom,
+		left: rect.left,
+		right: rect.right,
+	};
+}
+
+function imageHandleStyle(corner) {
+	const menu = imageMenu.value;
+	if (!menu) return {};
+	const left = corner === "nw" || corner === "sw" ? menu.left : menu.right;
+	const top = corner === "nw" || corner === "ne" ? menu.top : menu.bottom;
+	return { left: `${left}px`, top: `${top}px` };
+}
+
+function applyImageWidthPercent(value, pos) {
+	applyImageStylePatch({ width: { value, unit: "%" } }, pos);
+}
+
+function handleImageResizeMove(event) {
+	if (!imageResize) return;
+	const { startX, startWidth, contentWidth, corner, pos } = imageResize;
+	const west = corner === "nw" || corner === "sw";
+	const delta = west ? startX - event.clientX : event.clientX - startX;
+	const px = Math.min(contentWidth, Math.max(48, startWidth + delta));
+	const percent = Math.min(100, Math.max(1, Math.round((px / contentWidth) * 100)));
+	imageResize.pending = percent;
+	if (imageResize.raf) return;
+	imageResize.raf = requestAnimationFrame(() => {
+		if (!imageResize) return;
+		imageResize.raf = 0;
+		const value = imageResize.pending;
+		if (value != null) applyImageWidthPercent(value, pos);
+	});
+}
+
+function handleImageResizeEnd() {
+	if (!imageResize) return;
+	window.removeEventListener("pointermove", handleImageResizeMove);
+	window.removeEventListener("pointerup", handleImageResizeEnd);
+	if (imageResize.raf) cancelAnimationFrame(imageResize.raf);
+	const pending = imageResize.pending;
+	const { pos } = imageResize;
+	imageResize = null;
+	if (pending != null) applyImageWidthPercent(pending, pos);
+}
+
+function startImageResize(event, corner) {
+	if (!editorView || !imageMenu.value) return;
+	const rect = editorView.dom.getBoundingClientRect();
+	const contentWidth = Math.round(editorView.dom.clientWidth || rect.width);
+	if (!contentWidth) return;
+	imageResize = {
+		corner,
+		pos: imageMenu.value.pos,
+		startX: event.clientX,
+		startWidth: imageMenu.value.width,
+		contentWidth,
+		pending: null,
+		raf: 0,
+	};
+	window.addEventListener("pointermove", handleImageResizeMove);
+	window.addEventListener("pointerup", handleImageResizeEnd);
+}
+
+function insertSlashFiles(ctx, accept, multiple) {
+	ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+	if (slashUploading || disposed || typeof props.uploadFile !== "function") return;
+	const input = document.createElement("input");
+	input.type = "file";
+	input.accept = accept;
+	input.multiple = multiple;
+	input.addEventListener("change", async () => {
+		const files = Array.from(input.files || []);
+		if (!files.length) return;
+		slashUploading = true;
+		try {
+			for (const file of files) {
+				const result = await props.uploadFile(file).catch(() => null);
+				if (!result?.url || disposed) continue;
+				insertMarkdown(`[${sanitizeLabel(file.name)}](${withFileSize(result.url, file.size)})\n`);
+			}
+		} finally {
+			slashUploading = false;
+		}
+	});
+	input.click();
+}
+
+function slashMenuCoords(ctx) {
+	const view = ctx.get(editorViewCtx);
+	const coords = view.coordsAtPos(view.state.selection.from);
+	return { x: coords.left, y: coords.bottom + 6 };
+}
+
+function openEmojiPicker(ctx) {
+	ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+	statusMenu.value = null;
+	emojiMenu.value = slashMenuCoords(ctx);
+}
+
+function openStatusMenu(ctx) {
+	ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+	emojiMenu.value = null;
+	statusMenu.value = slashMenuCoords(ctx);
+}
+
+function formatDateText(date) {
+	const pad = (value) => String(value).padStart(2, "0");
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function insertEmoji(emoji) {
+	insertMarkdown(emoji);
+	emojiMenu.value = null;
+}
+
+function pickStatus(option) {
+	insertMarkdown(`${option.emoji} ${option.label}`);
+	statusMenu.value = null;
+}
+
+function handleStatusOutside(event) {
+	if (!statusMenu.value) return;
+	const el = statusMenuEl.value;
+	if (el && el.contains(event.target)) return;
+	statusMenu.value = null;
+}
+
 const slashActions = {
 	attachment: (ctx) => {
 		ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
@@ -250,6 +746,12 @@ const slashActions = {
 	plantuml: (ctx) => insertPlantUml(ctx),
 	alert: (ctx) => insertMarkerBlock(ctx, "[!NOTE] ", true),
 	collapse: (ctx) => insertMarkerBlock(ctx, COLLAPSE_MARKER + " "),
+	file: (ctx) => insertSlashFiles(ctx, "", true),
+	audio: (ctx) => insertSlashFiles(ctx, "audio/*", false),
+	video: (ctx) => insertSlashFiles(ctx, "video/*", false),
+	emoji: (ctx) => openEmojiPicker(ctx),
+	date: () => insertMarkdown(formatDateText(new Date())),
+	status: (ctx) => openStatusMenu(ctx),
 };
 
 function blockEditConfig() {
@@ -281,6 +783,7 @@ function blockEditConfig() {
 			// 公式入口改由自定义图标网格项提供，避免进入「基础」卡片区导致 7×2 网格失效。
 			math: null,
 		},
+		insertGroup: { label: "插入" },
 		buildMenu: (builder) => {
 			builder.getGroup("text").addItem("codeBlock", {
 				label: "代码块 /dm",
@@ -301,11 +804,13 @@ function blockEditConfig() {
 					commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx), attrs: { language: "LaTeX" } });
 				},
 			});
+			const insertGroup = builder.addGroup("insert", "插入");
 			customSlashItems.forEach((item) => {
-				builder.getGroup(item.group).addItem(item.id, {
+				const group = item.group === "insert" ? insertGroup : builder.getGroup(item.group);
+				group.addItem(item.id, {
 					label: item.label,
 					icon: item.icon,
-					onRun: (ctx) => slashActions[item.id](ctx),
+					onRun: (ctx) => slashActions[item.id]?.(ctx),
 				});
 			});
 		},
@@ -341,7 +846,7 @@ async function handleFiles(fileList, event) {
 	for (const file of others) {
 		const result = await props.uploadFile(file).catch(() => null);
 		if (!result?.url) continue;
-		insertMarkdown(`[${sanitizeLabel(file.name)}](${result.url})\n`);
+		insertMarkdown(`[${sanitizeLabel(file.name)}](${withFileSize(result.url, file.size)})\n`);
 	}
 }
 
@@ -444,7 +949,20 @@ function exitCodeFullscreen() {
 }
 
 function handleWindowKeydown(event) {
-	if (event.key !== "Escape" || !codeFullscreen.value) return;
+	if (event.key !== "Escape") return;
+	if (imageLightbox.value) {
+		closeImageLightbox();
+		return;
+	}
+	if (emojiMenu.value) {
+		emojiMenu.value = null;
+		return;
+	}
+	if (statusMenu.value) {
+		statusMenu.value = null;
+		return;
+	}
+	if (!codeFullscreen.value) return;
 	exitCodeFullscreen();
 }
 
@@ -601,7 +1119,7 @@ function tagSlashMenuGroups() {
 	menu.classList.add("slash-menu-compact");
 	menu.querySelectorAll(".menu-group").forEach((group) => {
 		const label = group.querySelector("h6")?.textContent?.trim() || "";
-		group.dataset.slashLayout = label === "基础" ? "cards" : "grid";
+		group.dataset.slashLayout = label === "基础" || label === "插入" ? "cards" : "grid";
 	});
 }
 
@@ -698,6 +1216,9 @@ onMounted(async () => {
 	crepe.editor.use(listFoldPlugin);
 	crepe.editor.use(linkCardPlugin);
 	crepe.editor.use(cardMarkerPlugin);
+	crepe.editor.use(imageStylePlugin);
+	crepe.editor.use(imageMenuPlugin);
+	crepe.editor.use(attachmentLinkPlugin);
 	await crepe.create();
 	if (disposed) {
 		crepe.destroy();
@@ -710,12 +1231,24 @@ onMounted(async () => {
 	setupBlockInteractions();
 	setupSlashMenuLayout();
 	window.addEventListener("keydown", handleWindowKeydown);
+	window.addEventListener("resize", refreshImageMenuPosition);
+	window.addEventListener("scroll", refreshImageMenuPosition, true);
+	document.addEventListener("pointerdown", handleStatusOutside, true);
 });
 
 onBeforeUnmount(() => {
 	disposed = true;
 	ready = false;
 	window.removeEventListener("keydown", handleWindowKeydown);
+	window.removeEventListener("resize", refreshImageMenuPosition);
+	window.removeEventListener("scroll", refreshImageMenuPosition, true);
+	document.removeEventListener("pointerdown", handleStatusOutside, true);
+	window.removeEventListener("pointermove", handleImageResizeMove);
+	window.removeEventListener("pointerup", handleImageResizeEnd);
+	if (imageResize?.raf) cancelAnimationFrame(imageResize.raf);
+	imageResize = null;
+	clearImageMenu();
+	imageLightbox.value = "";
 	menuWaitObserver?.disconnect();
 	menuWaitObserver = null;
 	slashMenuObserver?.disconnect();
@@ -754,6 +1287,59 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 		<div ref="rootEl" class="wysiwyg-editor-body">
 		</div>
 		<button v-if="codeFullscreen" type="button" class="code-fullscreen-exit" @click="exitCodeFullscreen">退出全屏 (Esc)</button>
+		<div v-if="imageMenu" class="ns-image-toolbar" :style="{ left: imageMenu.x + 'px', top: imageMenu.y + 'px' }" @mousedown.stop>
+			<div class="ns-image-toolbar-row">
+				<button v-for="preset in IMAGE_WIDTH_PRESETS" :key="preset" type="button" class="ns-image-tool" :class="{ active: imageMenu.style.width?.value === preset && imageMenu.style.width?.unit === '%' }" @mousedown.prevent="applyImageWidthPreset(preset)">{{ preset }}%</button>
+				<button type="button" class="ns-image-tool" :class="{ active: !imageMenu.style.width }" @mousedown.prevent="applyOriginalImageWidth">原始</button>
+			</div>
+			<div class="ns-image-toolbar-row">
+				<input v-model="imageWidthValue" class="ns-image-number" type="number" min="1" max="4000" placeholder="宽度" aria-label="自定义宽度" @keydown.enter.prevent="applyCustomImageWidth" />
+				<select v-model="imageWidthUnit" class="ns-image-select" aria-label="宽度单位">
+					<option value="%">%</option>
+					<option value="px">px</option>
+				</select>
+				<button type="button" class="ns-image-tool" @mousedown.prevent="applyCustomImageWidth">应用</button>
+				<input v-model="imageHeightValue" class="ns-image-number" type="number" min="1" max="4000" placeholder="高度" aria-label="自定义高度" @keydown.enter.prevent="applyCustomImageHeight" />
+				<button type="button" class="ns-image-tool" @mousedown.prevent="applyCustomImageHeight">应用</button>
+			</div>
+			<div class="ns-image-toolbar-row">
+				<span class="ns-image-label">对齐</span>
+				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.align === 'l' }" @mousedown.prevent="setImageAlign('l')">左</button>
+				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.align === 'c' }" @mousedown.prevent="setImageAlign('c')">中</button>
+				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.align === 'r' }" @mousedown.prevent="setImageAlign('r')">右</button>
+				<span class="ns-image-label">样式</span>
+				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.border }" @mousedown.prevent="toggleImageBorder">描边</button>
+				<button type="button" class="ns-image-tool" :class="{ active: imageMenu.style.shadow }" @mousedown.prevent="toggleImageShadow">阴影</button>
+			</div>
+			<div class="ns-image-toolbar-row">
+				<select v-model="imageRatioValue" class="ns-image-select" aria-label="展示比例" @change="setImageRatio">
+					<option v-for="option in IMAGE_RATIO_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+				</select>
+				<select v-model="imagePosValue" class="ns-image-select" aria-label="焦点位置" @change="setImagePos">
+					<option v-for="option in IMAGE_POS_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+				</select>
+				<button type="button" class="ns-image-tool" @mousedown.prevent="rotateImage">旋转</button>
+				<button type="button" class="ns-image-tool" @mousedown.prevent="resetImageSize">重置尺寸</button>
+			</div>
+			<div class="ns-image-toolbar-row">
+				<button type="button" class="ns-image-tool" @mousedown.prevent="replaceImage">替换</button>
+				<button type="button" class="ns-image-tool" @mousedown.prevent="promptImageLink">链接</button>
+				<button type="button" class="ns-image-tool" @mousedown.prevent="promptImageAlt">Alt</button>
+				<button type="button" class="ns-image-tool" @mousedown.prevent="promptImageTitle">图注</button>
+				<button type="button" class="ns-image-tool" @mousedown.prevent="openImageLightbox">全屏</button>
+			</div>
+		</div>
+		<template v-if="imageMenu">
+			<button v-for="corner in IMAGE_HANDLE_CORNERS" :key="corner" type="button" class="ns-image-handle" :class="'ns-image-handle-' + corner" :style="imageHandleStyle(corner)" @pointerdown.prevent="startImageResize($event, corner)"></button>
+		</template>
+		<div v-if="imageLightbox" class="ns-image-lightbox" @click="closeImageLightbox">
+			<img :src="imageLightbox" alt="" @click.stop />
+			<button type="button" class="ns-image-lightbox-close" @click.stop="closeImageLightbox">×</button>
+		</div>
+		<EmojiPicker v-if="emojiMenu" :x="emojiMenu.x" :y="emojiMenu.y" @select="insertEmoji" @close="emojiMenu = null" />
+		<div v-if="statusMenu" ref="statusMenuEl" class="ns-status-menu" :style="{ left: statusMenu.x + 'px', top: statusMenu.y + 'px' }" @mousedown.stop>
+			<button v-for="option in statusOptions" :key="option.label" type="button" class="ns-status-option" @mousedown.prevent="pickStatus(option)"><span class="ns-status-emoji">{{ option.emoji }}</span> {{ option.label }}</button>
+		</div>
 		<ContextMenu v-if="blockMenu" :key="blockMenu.id" :x="blockMenu.x" :y="blockMenu.y" :items="blockMenu.items" @select="handleBlockMenuSelect" @close="blockMenu = null" />
 	</div>
 </template>
@@ -843,5 +1429,174 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 }
 .code-fullscreen-exit:hover {
 	background: var(--el-color-primary-light-3, #79bbff);
+}
+/* 编辑态图片：装饰同时覆盖 Crepe 外层 node view 与内部 img。 */
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image > .image-wrapper) {
+	max-width: 100%;
+	margin-left: auto;
+	margin-right: auto;
+	border-radius: 7px;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image) {
+	max-width: 100%;
+	border-radius: 7px;
+	object-fit: cover;
+	object-position: var(--ns-img-pos, center);
+	transform: rotate(var(--ns-img-rot, 0deg));
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image[style*="--ns-img-width"] > .image-wrapper) {
+	width: 100%;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image[style*="--ns-img-width"] img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image[style*="--ns-img-width"]) {
+	width: 100%;
+	height: auto !important;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image[style*="--ns-img-height"] img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image[style*="--ns-img-height"]) {
+	height: var(--ns-img-height) !important;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image[style*="--ns-img-ratio"]) > .image-wrapper {
+	width: 100%;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image[style*="--ns-img-ratio"] img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image[style*="--ns-img-ratio"]) {
+	width: 100%;
+	height: auto !important;
+	aspect-ratio: var(--ns-img-ratio);
+	object-fit: cover;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-align-l),
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-align-l > .image-wrapper) {
+	margin-left: 0;
+	margin-right: auto;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-align-c),
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-align-c > .image-wrapper) {
+	margin-left: auto;
+	margin-right: auto;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-align-r),
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-align-r > .image-wrapper) {
+	margin-left: auto;
+	margin-right: 0;
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-border img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image.ns-img-border) {
+	border: 1px solid var(--el-border-color, #dcdfe6);
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-shadow),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image.ns-img-shadow) {
+	box-shadow: 0 6px 20px rgba(20, 40, 32, 0.16);
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-rot-90 img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image.ns-img-rot-90) {
+	transform: rotate(90deg);
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-rot-180 img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image.ns-img-rot-180) {
+	transform: rotate(180deg);
+}
+.wysiwyg-editor :deep(.ProseMirror .ns-editor-image.ns-img-rot-270 img),
+.wysiwyg-editor :deep(.ProseMirror img.ns-editor-image.ns-img-rot-270) {
+	transform: rotate(270deg);
+}
+/* 编辑态附件链接标记 */
+.wysiwyg-editor :deep(.ProseMirror .ns-attachment-link::before) {
+	content: "📎";
+	margin-right: 3px;
+	font-size: 12px;
+}
+/* 图片浮动工具栏 */
+.ns-image-toolbar {
+	position: fixed;
+	z-index: 3500;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-width: min(520px, 92vw);
+	padding: 8px;
+	background: var(--doc-paper, #fff);
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 10px;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.ns-image-toolbar-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+.ns-image-tool {
+	min-width: 30px;
+	height: 26px;
+	padding: 0 8px;
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 6px;
+	background: transparent;
+	color: var(--el-text-color-primary, #2f3b34);
+	font-size: 12px;
+	cursor: pointer;
+}
+.ns-image-tool:hover {
+	background: var(--el-fill-color-light, #f2f7f4);
+}
+.ns-image-tool.active {
+	border-color: var(--el-color-primary, #4d7260);
+	background: var(--el-color-primary, #4d7260);
+	color: #fff;
+}
+.ns-image-number {
+	width: 64px;
+	height: 26px;
+	padding: 0 6px;
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font-size: 12px;
+}
+.ns-image-select {
+	height: 26px;
+	padding: 0 4px;
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font-size: 12px;
+}
+.ns-image-label {
+	margin: 0 2px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+}
+/* 四角缩放手柄 */
+.ns-image-handle {
+	position: fixed;
+	z-index: 3500;
+	width: 9px;
+	height: 9px;
+	padding: 0;
+	border: 1px solid var(--el-color-primary, #4d7260);
+	border-radius: 2px;
+	background: #fff;
+	transform: translate(-50%, -50%);
+	cursor: nwse-resize;
+}
+.ns-image-handle-ne,
+.ns-image-handle-sw {
+	cursor: nesw-resize;
+}
+html.dark .ns-image-toolbar {
+	background: #1f2a25;
+	border-color: #364640;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+html.dark .ns-image-tool:hover {
+	background: rgba(255, 255, 255, 0.08);
+}
+html.dark .ns-image-handle {
+	background: #1f2a25;
 }
 </style>

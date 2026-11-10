@@ -39,7 +39,7 @@ import {
 } from "@element-plus/icons-vue";
 import { api, uploadFile } from "../api/client.js";
 import { createSaveQueue } from "../utils/save-queue.js";
-import { extractAttachments } from "../utils/attachments.js";
+import { extractAttachments, parseAttachmentUrl, withFileSize } from "../utils/attachments.js";
 import { createUploadId } from "../utils/browser-compat.js";
 import MarkdownEditor from "../components/MarkdownEditor.vue";
 import MarkdownPreview from "../components/MarkdownPreview.vue";
@@ -1083,8 +1083,9 @@ async function processUpload(file) {
 }
 function markdownAttachment(file, result) {
 	const label = file.name.replace(/[\[\]\\\r\n]/g, "_");
-	const image = /^image\/(png|jpeg|gif|webp|bmp)$/i.test(file.type);
-	return `\n${image ? "!" : ""}[${label}](${result.url})\n`;
+	const image = /^image\/(png|jpeg|jpg|gif|webp|bmp|svg|heic|avif)$/i.test(file.type);
+	const url = image ? result.url : withFileSize(result.url, file.size);
+	return `\n${image ? "!" : ""}[${label}](${url})\n`;
 }
 async function insertMarkdown(text) {
 	if (mode.value === "preview") {
@@ -1819,7 +1820,7 @@ onBeforeUnmount(() => {
 				<strong>{{ asset.name }}</strong>
 				<small>{{ asset.image ? "图片" : "文件" }} {{ formatSize(asset.size) }}</small>
 			</div>
-			<el-button tag="a" :href="asset.url + '?download=1'" :icon="Download" target="_blank" rel="noopener">下载</el-button>
+			<el-button tag="a" :href="parseAttachmentUrl(asset.url)?.downloadUrl || asset.url" :icon="Download" target="_blank" rel="noopener">下载</el-button>
 		</div>
 	</el-dialog>
 	<el-dialog v-model="shareDialog" title="私密分享" width="480px">
