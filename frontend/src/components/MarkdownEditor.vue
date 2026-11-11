@@ -20,7 +20,12 @@ import ContextMenu from "./ContextMenu.vue";
 import EditorIcon from "./EditorIcon.vue";
 import EmojiPicker from "./EmojiPicker.vue";
 import TableToolbar from "./TableToolbar.vue";
+import CanvasEditor from "./canvas/CanvasEditor.vue";
 import { ALERT_TYPE_PATTERN, COLLAPSE_MARKER, customSlashItems } from "../utils/editor-extensions.js";
+import { CANVAS_LANGUAGES, canvasLabelOf, canvasLanguageOf, isCanvasLanguage, resolveCanvasKind } from "../utils/canvas/constants.js";
+import { checkCanvasLimits, decodeCanvasDocument, encodeCanvasDocument } from "../utils/canvas/codec.js";
+import { canvasTemplates } from "../utils/canvas/templates.js";
+import { renderCanvasSvg } from "../utils/canvas/render.js";
 import { editorIconMarkup } from "../utils/editor-icons.js";
 import { CODE_LANGUAGES } from "../utils/code-languages.js";
 import { DIAGRAM_LANGUAGES, clampDiagramHeight, clampDiagramWidth, diagramLabel, diagramLayoutKey, diagramTemplate, diagramTemplates, diagramTemplateId, isDiagramLanguage, readDiagramLayout, renderDiagram, writeDiagramLayout } from "../utils/diagrams.js";
@@ -71,6 +76,7 @@ const codeBlockIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height
 const mathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M18 4H6v2l6.5 6L6 18v2h12v-3h-7l5-5-5-5h7V4Z"/></svg>`;
 const attachIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M14.5 3A5.5 5.5 0 0 0 9 8.5v8a3.5 3.5 0 0 0 7 0V7h-2v9.5a1.5 1.5 0 0 1-3 0v-8a3.5 3.5 0 0 1 7 0V17h2V8.5A5.5 5.5 0 0 0 14.5 3Z"/></svg>`;
 const diagramIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h6v5H3V3Zm12 0h6v5h-6V3ZM3 16h6v5H3v-5Zm12 0h6v5h-6v-5ZM9 5.5h1.5V8H12v8h-1.5v2.5h-1.5V16H7.5V8H9V5.5Zm6 0V8h1.5v8H15v2.5h-1.5V16H12V8h1.5V5.5h1.5Z"/></svg>`;
+const canvasIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h7v6H3V3Zm11 0h7v6h-7V3Zm-4 9h4v3h-4v-3Zm-4 2h2v2H6v-2Zm10 0h2v2h-2v-2ZM9 15h6v6H9v-6Z"/></svg>`;
 const localFileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Zm-1 7V3.5L18.5 9H13Z"/></svg>`;
 const emojiToolIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5c2.33 0 4.31-1.46 5.11-3.5H6.89c.8 2.04 2.78 3.5 5.11 3.5Z"/></svg>`;
 const inlineMathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M4 5h9v2H6.8l3.7 4.6L6 17h7.2v2H4l4.7-6.4L4 5Zm13 0h3v2h-3V5Zm0 6h3v2h-3v-2Zm0 6h3v2h-3v-2Z"/></svg>`;
@@ -104,6 +110,9 @@ const imageTextValue = ref("");
 const imageTextInput = ref(null);
 const diagramMenu = ref(null);
 const diagramMenuEl = ref(null);
+const canvasEditor = ref(null);
+const canvasMenu = ref(null);
+const canvasMenuEl = ref(null);
 const cardMenu = ref(null);
 const cardMenuEl = ref(null);
 const imageWidthValue = ref("");
@@ -375,6 +384,56 @@ const diagramCardPlugin = $prose(
 const previewSequences = new WeakMap();
 const previewTimers = new WeakMap();
 
+// 画布卡片与文本绘图同构：仅通过装饰区分，内容仍是围栏代码块。
+const canvasCardPlugin = $prose(
+	() =>
+		new Plugin({
+			props: {
+				decorations(state) {
+					const decorations = [];
+					state.doc.descendants((node, pos) => {
+						if (node.type.name !== "code_block" || !isCanvasLanguage(node.attrs.language)) return;
+						decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "ns-canvas-card" }));
+					});
+					return decorations.length ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
+				},
+			},
+		}),
+);
+
+function isCanvasDocEmpty(kind, doc) {
+	if (!doc) return true;
+	if (kind === "mindmap") {
+		const root = doc.root;
+		if (!root) return true;
+		const children = root.children || [];
+		return !children.length && (!root.text || root.text === "中心主题");
+	}
+	return !(doc.nodes || []).length;
+}
+
+function canvasCardPreviewHtml(kind, source) {
+	const label = canvasLabelOf(kind);
+	const decoded = decodeCanvasDocument(kind, String(source || "").trim());
+	if (!decoded.ok) {
+		return `<div class="ns-canvas-card-error">数据解析失败：${escapePreviewText(decoded.error || "画布数据无法解析")}</div>`;
+	}
+	if (isCanvasDocEmpty(kind, decoded.doc)) {
+		return `<div class="ns-canvas-card-empty">空${label}，点击「编辑」开始创作</div>`;
+	}
+	try {
+		const { svg } = renderCanvasSvg(kind, decoded.doc, { dark: isDark.value, background: true, exportMode: false });
+		return `<div class="ns-canvas-card-preview">${svg}</div>`;
+	} catch (error) {
+		return `<div class="ns-canvas-card-error">渲染失败：${escapePreviewText(error?.message || error)}</div>`;
+	}
+}
+
+// 画布卡片同步渲染，不进入文本绘图的异步队列。
+function renderCanvasCardPreview(kind, content, applyPreview) {
+	applyPreview(canvasCardPreviewHtml(kind, content));
+}
+
 function escapePreviewText(value) {
 	return String(value).replace(/[&<>"']/g, (char) => {
 		if (char === "&") return "&amp;";
@@ -387,6 +446,11 @@ function escapePreviewText(value) {
 
 // 代码块预览按语言异步渲染，连续输入时只保留最后一次结果。
 function renderDiagramPreview(language, content, applyPreview) {
+	const canvasKind = resolveCanvasKind(language);
+	if (canvasKind && isCanvasLanguage(language)) {
+		renderCanvasCardPreview(canvasKind, content, applyPreview);
+		return undefined;
+	}
 	if (!isDiagramLanguage(language)) return null;
 	const source = String(content || "").trim();
 	const sequence = (previewSequences.get(applyPreview) || 0) + 1;
@@ -591,6 +655,52 @@ function insertDiagram(ctx, language, templateId = "") {
 	view.focus();
 }
 
+function enclosingCodeBlockPos(state) {
+	const { $from } = state.selection;
+	for (let depth = $from.depth; depth > 0; depth -= 1) {
+		if ($from.node(depth).type.name === "code_block") return $from.before(depth);
+	}
+	return null;
+}
+
+// 画布卡片与文本绘图共用围栏代码块结构，插入后立即打开画布编辑器。
+function insertCanvasBlock(ctx, kind, templateId = "blank") {
+	const language = canvasLanguageOf(kind);
+	if (!language) return;
+	const templates = canvasTemplates(kind);
+	const template = templates.find((item) => item.id === templateId) || templates.find((item) => item.id === "blank") || templates[0];
+	if (!template) return;
+	const doc = template.create();
+	const source = encodeCanvasDocument(kind, doc);
+	const view = ctx.get(editorViewCtx);
+	const { state } = view;
+	const { $from } = state.selection;
+	const currentEmpty = $from.parent.isTextblock && $from.parent.content.size === 0;
+	if (currentEmpty) {
+		const commands = ctx.get(commandsCtx);
+		commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx), attrs: { language } });
+		const from = view.state.selection.from;
+		const tr = view.state.tr.insertText(source, from);
+		tr.setSelection(TextSelection.create(tr.doc, from + source.length));
+		view.dispatch(tr.scrollIntoView());
+	} else {
+		const node = codeBlockSchema.type(ctx).create({ language }, state.schema.text(source));
+		const pos = $from.after($from.depth);
+		const tr = state.tr.insert(pos, node);
+		tr.setSelection(TextSelection.create(tr.doc, pos + 1 + source.length));
+		view.dispatch(tr.scrollIntoView());
+	}
+	view.focus();
+	const pos = enclosingCodeBlockPos(view.state);
+	canvasEditor.value = {
+		kind,
+		source,
+		title: doc.title || canvasLabelOf(kind),
+		pos,
+		originalSource: source,
+	};
+}
+
 function insertInlineMath(ctx) {
 	const view = ctx.get(editorViewCtx);
 	const type = view.state.schema.nodes.math_inline;
@@ -600,6 +710,161 @@ function insertInlineMath(ctx) {
 	tr.setSelection(NodeSelection.create(tr.doc, from));
 	view.dispatch(tr.scrollIntoView());
 	view.focus();
+}
+
+let canvasCtx = null;
+
+function openCanvasMenu(ctx, fromSlash = false) {
+	if (fromSlash) ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
+	canvasCtx = ctx;
+	canvasMenu.value = { ...slashMenuCoords(ctx) };
+	nextTick(() => {
+		canvasMenuEl.value?.querySelector("button")?.focus();
+	});
+}
+
+function pickCanvasKind(kind) {
+	const ctx = canvasCtx;
+	canvasCtx = null;
+	canvasMenu.value = null;
+	if (!ctx) return;
+	insertCanvasBlock(ctx, kind);
+}
+
+function handleCanvasMenuOutside(event) {
+	if (!canvasMenu.value) return;
+	const el = canvasMenuEl.value;
+	if (el && el.contains(event.target)) return;
+	canvasMenu.value = null;
+	canvasCtx = null;
+}
+
+function openCanvasCard(card) {
+	const pos = codeBlockPosAt(card);
+	if (!editorView || pos == null) return;
+	const node = editorView.state.doc.nodeAt(pos);
+	if (!node || node.type.name !== "code_block") return;
+	const kind = resolveCanvasKind(node.attrs.language);
+	if (!kind) return;
+	const decoded = decodeCanvasDocument(kind, node.textContent);
+	if (!decoded.ok) {
+		ElMessage.error(decoded.error || "画布数据无法解析");
+		return;
+	}
+	let source = node.textContent;
+	if (!source.trim()) {
+		const template = canvasTemplates(kind).find((item) => item.id === "blank");
+		source = template ? encodeCanvasDocument(kind, template.create()) : "";
+	}
+	canvasEditor.value = {
+		kind,
+		source,
+		title: decoded.doc?.title || canvasLabelOf(kind),
+		pos,
+		originalSource: node.textContent,
+	};
+}
+
+function closeCanvasEditor() {
+	canvasEditor.value = null;
+}
+
+async function deleteCanvasCard(card) {
+	const pos = codeBlockPosAt(card);
+	if (!editorView || pos == null) return;
+	const node = editorView.state.doc.nodeAt(pos);
+	if (!node || node.type.name !== "code_block") return;
+	try {
+		await ElMessageBox.confirm("删除后可撤销（Cmd/Ctrl+Z）", "删除画布", {
+			confirmButtonText: "删除",
+			cancelButtonText: "取消",
+			type: "warning",
+		});
+	} catch (err) {
+		return;
+	}
+	if (!editorView) return;
+	const view = editorView;
+	view.dispatch(view.state.tr.delete(pos, pos + node.nodeSize).scrollIntoView());
+}
+
+function handleCanvasSave(source, title) {
+	const current = canvasEditor.value;
+	if (!current || !editorView) return;
+	const value = String(source || "");
+	if (value.trim()) {
+		let parsed = null;
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			ElMessage.error("画布数据不是有效的 JSON");
+			return;
+		}
+		const limitErrors = checkCanvasLimits(parsed);
+		if (limitErrors.length) {
+			ElMessage.error(limitErrors[0]);
+			return;
+		}
+		const decoded = decodeCanvasDocument(current.kind, value);
+		if (!decoded.ok) {
+			ElMessage.error(decoded.error || "画布数据无法解析");
+			return;
+		}
+	}
+	const { state } = editorView;
+	let pos = current.pos != null ? current.pos : null;
+	let node = pos != null ? state.doc.nodeAt(pos) : null;
+	if (!node || node.type.name !== "code_block" || resolveCanvasKind(node.attrs.language) !== current.kind) {
+		pos = null;
+		node = null;
+	}
+	const matchesKind = (child) => child.type.name === "code_block" && resolveCanvasKind(child.attrs.language) === current.kind;
+	if (!node) {
+		state.doc.descendants((child, childPos) => {
+			if (node) return;
+			if (!matchesKind(child)) return;
+			if (child.textContent !== current.originalSource) return;
+			pos = childPos;
+			node = child;
+		});
+	}
+	if (!node) {
+		state.doc.descendants((child, childPos) => {
+			if (node) return;
+			if (!matchesKind(child)) return;
+			pos = childPos;
+			node = child;
+		});
+	}
+	if (!node || pos == null) {
+		ElMessage.error("原卡片已不存在，无法保存");
+		return;
+	}
+	const tr = state.tr.replaceWith(pos + 1, pos + 1 + node.content.size, value ? state.schema.text(value) : []);
+	editorView.dispatch(tr);
+	canvasEditor.value = null;
+	nextTick(() => {
+		scheduleDecorateCodeBlocks();
+		refreshCanvasCardPreviews();
+	});
+	ElMessage.success("已保存");
+}
+
+function refreshCanvasCardPreviews() {
+	if (!editorView || !ready || disposed) return;
+	const blocks = [];
+	editorView.state.doc.descendants((node) => {
+		if (node.type.name !== "code_block") return;
+		const kind = resolveCanvasKind(node.attrs.language);
+		if (!kind) return;
+		blocks.push({ kind, source: node.textContent });
+	});
+	const panels = editorView.dom.querySelectorAll(".ns-canvas-card .preview-panel .preview");
+	blocks.forEach((block, index) => {
+		const panel = panels[index];
+		if (!panel) return;
+		panel.innerHTML = canvasCardPreviewHtml(block.kind, block.source);
+	});
 }
 
 let diagramCtx = null;
@@ -647,10 +912,14 @@ function handleToolbarClick(event) {
 	const target = event.target;
 	if (!(target instanceof Element)) return;
 	const button = target.closest(".top-bar-item");
-	if (!button || diagramMenu.value) return;
+	if (!button || diagramMenu.value || canvasMenu.value) return;
 	const title = button.querySelector("svg title")?.textContent?.trim();
-	if (title !== "文本绘图" || !crepe) return;
-	openDiagramMenu(crepe.editor.ctx);
+	if (!crepe) return;
+	if (title === "文本绘图") {
+		openDiagramMenu(crepe.editor.ctx);
+		return;
+	}
+	if (title === "画板") openCanvasMenu(crepe.editor.ctx);
 }
 
 function handleDiagramMenuOutside(event) {
@@ -1050,6 +1319,7 @@ function decorateCodeBlocks() {
 		const group = card.querySelector(".tools-button-group");
 		if (!group) return;
 		const isDiagram = card.classList.contains("ns-diagram-card");
+		const isCanvas = card.classList.contains("ns-canvas-card");
 		let fullscreenBtn = group.querySelector(".ns-code-fullscreen");
 		if (!fullscreenBtn) {
 			fullscreenBtn = document.createElement("button");
@@ -1064,7 +1334,76 @@ function decorateCodeBlocks() {
 			group.appendChild(fullscreenBtn);
 		}
 		syncCodeFullscreenButton(card, fullscreenBtn);
-		if (isDiagram) {
+		if (isCanvas) {
+			const pos = codeBlockPosAt(card);
+			const node = editorView && pos != null ? editorView.state.doc.nodeAt(pos) : null;
+			const kind = resolveCanvasKind(node?.attrs?.language || cardLanguage(card));
+			const label = canvasLabelOf(kind);
+			const color = CANVAS_LANGUAGES.find((item) => item.kind === kind)?.color || "#3370ff";
+			const tools = card.querySelector(".tools");
+			if (tools && !tools.querySelector(".ns-canvas-title")) {
+				const title = document.createElement("span");
+				title.className = "ns-canvas-title";
+				title.innerHTML = '<i class="ns-canvas-title-dot"></i><span class="ns-canvas-title-text"></span>';
+				tools.insertBefore(title, tools.firstChild);
+			}
+			const titleEl = tools?.querySelector(".ns-canvas-title");
+			if (titleEl) {
+				titleEl.querySelector(".ns-canvas-title-dot").style.background = color;
+				const textEl = titleEl.querySelector(".ns-canvas-title-text");
+				if (textEl.textContent !== label) textEl.textContent = label;
+			}
+			let sourceBtn = group.querySelector(".ns-canvas-source-toggle");
+			if (!sourceBtn) {
+				sourceBtn = document.createElement("button");
+				sourceBtn.type = "button";
+				sourceBtn.className = "ns-canvas-source-toggle";
+				sourceBtn.title = "查看源码";
+				sourceBtn.textContent = "源码";
+				sourceBtn.addEventListener("click", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					card.classList.toggle("ns-canvas-show-source");
+				});
+				group.appendChild(sourceBtn);
+			}
+			let editBtn = group.querySelector(".ns-canvas-edit");
+			if (!editBtn) {
+				editBtn = document.createElement("button");
+				editBtn.type = "button";
+				editBtn.className = "ns-canvas-edit";
+				editBtn.title = "编辑画布";
+				editBtn.textContent = "编辑";
+				editBtn.addEventListener("click", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					openCanvasCard(card);
+				});
+				group.insertBefore(editBtn, sourceBtn);
+			}
+			let deleteBtn = group.querySelector(".ns-canvas-delete");
+			if (!deleteBtn) {
+				deleteBtn = document.createElement("button");
+				deleteBtn.type = "button";
+				deleteBtn.className = "ns-canvas-delete";
+				deleteBtn.title = "删除画布";
+				deleteBtn.textContent = "删除";
+				deleteBtn.addEventListener("click", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					deleteCanvasCard(card);
+				});
+				group.appendChild(deleteBtn);
+			}
+			if (!card.dataset.canvasBound) {
+				card.dataset.canvasBound = "1";
+				card.querySelector(".preview-panel")?.addEventListener("dblclick", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					openCanvasCard(card);
+				});
+			}
+		} else if (isDiagram) {
 			const tools = card.querySelector(".tools");
 			if (tools && !tools.querySelector(".ns-diagram-title")) {
 				const title = document.createElement("span");
@@ -1667,6 +2006,14 @@ function blockEditConfig() {
 					label: item.label,
 					icon: item.icon,
 					onRun: (ctx) => slashActions[item.id]?.(ctx),
+				});
+			});
+			const canvasGroup = builder.addGroup("canvas", "画板类");
+			CANVAS_LANGUAGES.forEach((item) => {
+				canvasGroup.addItem(`canvas-${item.kind}`, {
+					label: `${item.label} /${item.slash}`,
+					icon: canvasIcon,
+					onRun: (ctx) => insertCanvasBlock(ctx, item.kind),
 				});
 			});
 		},
@@ -2597,6 +2944,11 @@ onMounted(async () => {
 					active: () => false,
 					onRun: (ctx) => openDiagramMenu(ctx),
 				});
+				insertGroup.addItem("canvas", {
+					icon: withTooltip(canvasIcon, "画板"),
+					active: () => false,
+					onRun: (ctx) => openCanvasMenu(ctx),
+				});
 				insertGroup.addItem("local-file", {
 					icon: withTooltip(localFileIcon, "本地文件"),
 					active: () => false,
@@ -2685,6 +3037,7 @@ onMounted(async () => {
 	crepe.editor.use(imageMenuPlugin);
 	crepe.editor.use(attachmentLinkPlugin);
 	crepe.editor.use(diagramCardPlugin);
+	crepe.editor.use(canvasCardPlugin);
 	// Crepe 7.23 的 table feature 只注册 tableBlock，未启用 prosemirror-tables 的列宽拖拽，这里补一次。
 	crepe.editor.use(columnResizingPlugin);
 	await crepe.create();
@@ -2716,6 +3069,7 @@ onMounted(async () => {
 	document.addEventListener("pointerdown", handleStatusOutside, true);
 	document.addEventListener("pointerdown", handleImagePanelOutside, true);
 	document.addEventListener("pointerdown", handleDiagramMenuOutside, true);
+	document.addEventListener("pointerdown", handleCanvasMenuOutside, true);
 	document.addEventListener("pointerdown", handleCardMenuOutside, true);
 });
 
@@ -2732,6 +3086,10 @@ onBeforeUnmount(() => {
 	document.removeEventListener("pointerdown", handleStatusOutside, true);
 	document.removeEventListener("pointerdown", handleImagePanelOutside, true);
 	document.removeEventListener("pointerdown", handleDiagramMenuOutside, true);
+	document.removeEventListener("pointerdown", handleCanvasMenuOutside, true);
+	canvasEditor.value = null;
+	canvasMenu.value = null;
+	canvasCtx = null;
 	document.removeEventListener("pointerdown", handleCardMenuOutside, true);
 	diagramToolsObserver?.disconnect();
 	diagramToolsObserver = null;
@@ -2778,7 +3136,10 @@ watch(
 	(value) => applyExternalMarkdown(value),
 );
 
-watch(isDark, () => refreshDiagramPreviews());
+watch(isDark, () => {
+	refreshDiagramPreviews();
+	refreshCanvasCardPreviews();
+});
 
 defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focusStart, toggleCodeFullscreen });
 </script>
@@ -2918,8 +3279,12 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 				</div>
 			</div>
 		</Teleport>
+		<div v-if="canvasMenu" ref="canvasMenuEl" class="ns-canvas-menu" :style="{ left: canvasMenu.x + 'px', top: canvasMenu.y + 'px' }" @mousedown.stop>
+			<button v-for="item in CANVAS_LANGUAGES" :key="item.kind" type="button" class="ns-canvas-menu-item" @mousedown.prevent="pickCanvasKind(item.kind)"><span class="ns-canvas-menu-dot" :style="{ background: item.color }"></span> <span class="ns-canvas-menu-text"><span class="ns-canvas-menu-label">{{ item.label }}</span> <span class="ns-canvas-menu-hint">{{ '/' + item.slash }}</span></span></button>
+		</div>
 		<ContextMenu v-if="blockMenu" :key="blockMenu.id" :x="blockMenu.x" :y="blockMenu.y" :items="blockMenu.items" @select="handleBlockMenuSelect" @close="blockMenu = null" />
 		<ContextMenu v-if="tableMenu" :key="tableMenu.id" :x="tableMenu.x" :y="tableMenu.y" :items="tableMenu.items" @select="handleTableMenuSelect" @close="tableMenu = null" />
+		<CanvasEditor v-if="canvasEditor" :kind="canvasEditor.kind" :source="canvasEditor.source" :title="canvasEditor.title" :dark="isDark" :upload-image="uploadImage" @save="handleCanvasSave" @close="closeCanvasEditor" />
 	</div>
 </template>
 
@@ -3946,5 +4311,245 @@ html.dark .ns-image-info {
 }
 html.dark .ns-image-handle {
 	background: #1f2a25;
+}
+/* 画布卡片：默认只展示预览，源码按需展开 */
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card) {
+	display: block;
+	min-height: 320px;
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--el-border-color-light, #e6ece7);
+	border-radius: 10px;
+	background: var(--doc-paper, #ffffff);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .tools) {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 38px;
+	min-height: 38px;
+	padding: 0 11px 0 14px;
+	border-bottom: 1px solid var(--el-border-color-light, #e6ece7);
+	background: var(--el-fill-color-lighter, #f4f5f5);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .language-button),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .language-picker),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .copy-button),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .preview-toggle-button) {
+	display: none !important;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .ns-canvas-title) {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-right: auto;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--el-text-color-secondary, #7f9187);
+	white-space: nowrap;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .ns-canvas-title-dot) {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .tools-button-group) {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .tools-button-group > button) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	height: 28px;
+	max-height: 28px;
+	margin: 0;
+	padding: 0 8px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--el-text-color-regular, #5d7066);
+	font-size: 12px;
+	font-weight: 500;
+	line-height: 1;
+	cursor: pointer;
+	transition: background-color 0.15s ease, color 0.15s ease;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .tools-button-group > button:hover) {
+	background: rgba(77, 114, 96, 0.08);
+	color: var(--el-color-primary, #4d7260);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .tools-button-group > button.ns-canvas-edit) {
+	color: var(--el-color-primary, #4d7260);
+	font-weight: 600;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .codemirror-host) {
+	max-height: 320px;
+	padding: 10px 16px 14px;
+	overflow: auto;
+	border-bottom: 1px solid var(--el-border-color-light, #e6ece7);
+	background: var(--el-fill-color-lighter, #f8f9f9);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card:not(.ns-canvas-show-source) > .codemirror-host) {
+	display: none;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card.ns-canvas-show-source > .codemirror-host.hidden) {
+	display: block !important;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel.hidden) {
+	display: flex !important;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	min-height: 0;
+	padding: 0;
+	overflow: hidden;
+	background: var(--doc-paper, #ffffff);
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel .preview-divider),
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel .preview-label) {
+	display: none;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel > .preview) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	min-height: 260px;
+	margin: 0;
+	padding: 16px;
+	overflow: hidden;
+	background-color: #fbfcfc;
+	background-image: radial-gradient(#dfe5e1 1px, transparent 1px);
+	background-size: 16px 16px;
+}
+.wysiwyg-editor :deep(.ns-canvas-card-preview) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	max-height: 520px;
+	overflow: hidden;
+}
+.wysiwyg-editor :deep(.ns-canvas-card-preview svg) {
+	display: block;
+	width: 100%;
+	height: auto;
+	max-height: 520px;
+}
+.wysiwyg-editor :deep(.ns-canvas-card-empty) {
+	padding: 24px 16px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 13px;
+	text-align: center;
+}
+.wysiwyg-editor :deep(.ns-canvas-card-error) {
+	padding: 24px 16px;
+	color: #c15e5e;
+	font-size: 12px;
+	line-height: 1.7;
+	text-align: left;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+/* 画布类型选择 */
+.ns-canvas-menu {
+	position: fixed;
+	z-index: 3600;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 200px;
+	max-height: 340px;
+	overflow-y: auto;
+	padding: 6px;
+	background: var(--doc-paper, #fff);
+	border: 1px solid var(--el-border-color-light, #e0e7e3);
+	border-radius: 10px;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.ns-canvas-menu-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	border: none;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--el-text-color-primary, #2f3b34);
+	text-align: left;
+	cursor: pointer;
+}
+.ns-canvas-menu-item:hover,
+.ns-canvas-menu-item:focus-visible {
+	background: var(--el-fill-color-light, #f2f7f4);
+	outline: none;
+}
+.ns-canvas-menu-dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+.ns-canvas-menu-text {
+	display: flex;
+	flex-direction: column;
+}
+.ns-canvas-menu-label {
+	font-size: 13px;
+	font-weight: 600;
+}
+.ns-canvas-menu-hint {
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 12px;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card) {
+	border-color: #2c373d;
+	background: #1b2227;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .tools) {
+	border-bottom-color: #2c373d;
+	background: #232d28;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .ns-canvas-title) {
+	color: #94a69b;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .tools-button-group > button) {
+	color: #b7c7be;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .tools-button-group > button:hover) {
+	background: rgba(255, 255, 255, 0.08);
+	color: #a8d3bd;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .codemirror-host) {
+	border-bottom-color: #2c373d;
+	background: #171e23;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel) {
+	background: #1b2227;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel > .preview) {
+	background-color: #171e23;
+	background-image: radial-gradient(#2c373d 1px, transparent 1px);
+}
+html.dark .wysiwyg-editor :deep(.ns-canvas-card-empty) {
+	color: #94a69b;
+}
+html.dark .wysiwyg-editor :deep(.ns-canvas-card-error) {
+	color: #f08c8c;
+}
+html.dark .ns-canvas-menu {
+	background: #1f2a25;
+	border-color: #364640;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+html.dark .ns-canvas-menu-item:hover,
+html.dark .ns-canvas-menu-item:focus-visible {
+	background: rgba(255, 255, 255, 0.08);
 }
 </style>

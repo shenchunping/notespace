@@ -2491,6 +2491,150 @@ html.dark .focus-exit .el-button {
   text-align: left;
 }
 
+/* 画布图块：阅读态顶部信息栏与渲染区域。 */
+.markdown-preview-host .ns-canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 20px auto;
+  border: 1px solid #e6ece7;
+  border-radius: 10px;
+  background: var(--el-fill-color-lighter);
+  overflow: hidden;
+}
+.markdown-preview-host .ns-canvas-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 38px;
+  padding: 0 12px;
+  border-bottom: 1px solid #e6ece7;
+  background: var(--el-fill-color-lighter);
+}
+.markdown-preview-host .ns-canvas-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+}
+.markdown-preview-host .ns-canvas-kind i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3370ff;
+}
+.markdown-preview-host .ns-canvas-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.markdown-preview-host .ns-canvas-actions button {
+  height: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.markdown-preview-host .ns-canvas-actions button:hover {
+  border-color: var(--el-color-primary-light-7);
+  color: var(--el-color-primary);
+}
+.markdown-preview-host .ns-canvas-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  padding: 16px;
+  overflow: hidden;
+  background: #fbfcfc;
+}
+.markdown-preview-host .ns-canvas.is-empty .ns-canvas-body {
+  min-height: 120px;
+}
+.markdown-preview-host .ns-canvas-body svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.markdown-preview-host .ns-canvas-loading,
+.markdown-preview-host .ns-canvas-empty {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.markdown-preview-host .ns-canvas.is-error .ns-canvas-body {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.markdown-preview-host .ns-canvas-error {
+  color: #c15e5e;
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* 画布全屏浮层 */
+.ns-canvas-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 3200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 20, 18, 0.72);
+}
+.ns-canvas-lightbox-panel {
+  display: flex;
+  flex-direction: column;
+  width: 90vw;
+  height: 85vh;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--doc-paper, #fff);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.36);
+}
+.ns-canvas-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  height: 44px;
+  padding: 0 10px 0 18px;
+  border-bottom: 1px solid var(--el-border-color-light);
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ns-canvas-lightbox-bar span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ns-canvas-lightbox-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--el-text-color-regular);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ns-canvas-lightbox-close:hover {
+  background: var(--el-fill-color-light);
+}
+
 @media (max-width: 800px) {
   .ns-diagram {
     margin: 14px auto;
@@ -2848,6 +2992,48 @@ html.dark .ns-diagram-source {
   border: 1px solid #2c373d;
   background: #171e23;
   color: #c9d1d9;
+}
+html.dark .markdown-preview-host .ns-canvas {
+  border-color: #2c373d;
+  background: #1b2227;
+}
+html.dark .markdown-preview-host .ns-canvas-bar {
+  border-bottom-color: #2c373d;
+  background: #20282d;
+}
+html.dark .markdown-preview-host .ns-canvas-kind {
+  color: #94a69b;
+}
+html.dark .markdown-preview-host .ns-canvas-actions button {
+  border-color: #33434a;
+  color: #c3d0c8;
+}
+html.dark .markdown-preview-host .ns-canvas-actions button:hover {
+  border-color: #4a6b5c;
+  color: #a8d3bd;
+}
+html.dark .markdown-preview-host .ns-canvas-body {
+  background: #171e23;
+}
+html.dark .markdown-preview-host .ns-canvas-loading,
+html.dark .markdown-preview-host .ns-canvas-empty {
+  color: #94a69b;
+}
+html.dark .markdown-preview-host .ns-canvas-error {
+  color: #f08c8c;
+}
+html.dark .ns-canvas-lightbox-panel {
+  background: #1b2227;
+}
+html.dark .ns-canvas-lightbox-bar {
+  border-bottom-color: #2c373d;
+  color: #e6e8eb;
+}
+html.dark .ns-canvas-lightbox-close {
+  color: #c3d0c8;
+}
+html.dark .ns-canvas-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.08);
 }
 .sidebar-footer > .theme-toggle-nav {
   flex-basis: 100%;

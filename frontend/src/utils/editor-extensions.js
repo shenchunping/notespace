@@ -1,4 +1,5 @@
 import { diagramPlugin } from "./diagrams.js";
+import { canvasFencePlugin } from "./canvas/integration.js";
 import { createLinkCardPlugin, escapeHtml } from "./link-card.js";
 import { parseAttachmentUrl, formatFileSize } from "./attachments.js";
 import {
@@ -285,6 +286,7 @@ export function createCollapsePlugin(md) {
 
 export const previewPlugins = [
 	{ type: "diagram", plugin: diagramPlugin, options: {} },
+	{ type: "ns-canvas", plugin: canvasFencePlugin, options: {} },
 	{ type: "link-card", plugin: createLinkCardPlugin, options: {} },
 	{ type: "image-caption", plugin: createImageCaptionPlugin, options: {} },
 	{ type: "ns-attachment", plugin: createAttachmentCardPlugin, options: {} },
