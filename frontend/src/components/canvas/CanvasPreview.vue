@@ -109,8 +109,7 @@ defineExpose({ exportSvg, getDoc, fit });
 	<div class="ns-canvas-preview" :class="{ 'is-dark': dark }" :style="{ height: height + 'px' }">
 		<div ref="viewport" class="ns-canvas-preview-viewport" @wheel="onWheel">
 			<div v-if="rendered" class="ns-canvas-preview-stage" :style="stageStyle">
-				<div class="ns-canvas-preview-svg" v-html="rendered.svg">
-				</div>
+				<div class="ns-canvas-preview-svg" v-html="rendered.svg"></div>
 			</div>
 		</div>
 		<p v-if="title" class="ns-canvas-preview-title">{{ title }}</p>
