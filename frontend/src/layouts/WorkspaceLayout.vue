@@ -36,6 +36,8 @@ import {
 	View,
 	Moon,
 	Sunny,
+	Printer,
+	DocumentCopy,
 } from "@element-plus/icons-vue";
 import { api, uploadFile } from "../api/client.js";
 import { createSaveQueue } from "../utils/save-queue.js";
@@ -48,6 +50,8 @@ import ContextMenu from "../components/ContextMenu.vue";
 import EditorOutline from "../components/EditorOutline.vue";
 import TypographySettings from "../components/TypographySettings.vue";
 import { submitFormOnEnter } from "../utils/form-submit.js";
+import { exportPreviewToPdf } from "../utils/export-pdf.js";
+import { exportPreviewToWord } from "../utils/export-word.js";
 import { countTaskItems } from "../utils/markdown-headings.js";
 import { themePreference, isDark, editorTheme, toggleTheme } from "../stores/theme.js";
 import { readNoteTypography, typographyVars, globalTypography } from "../stores/typography.js";
@@ -494,6 +498,8 @@ function noteMenuItems(resource) {
 		{ command: "favorite", label: favorited ? "取消收藏" : "收藏", icon: favorited ? StarFilled : Star, favorited },
 		{ command: shared ? "revoke-share" : "share", label: shared ? "取消分享" : "分享笔记", icon: Share, disabled: !shared && !!resource?.protected },
 		{ command: "export", label: "导出Markdown", icon: Download },
+		{ command: "export-pdf", label: "导出PDF", icon: Printer },
+		{ command: "export-word", label: "导出Word", icon: DocumentCopy },
 		{ command: "history", label: "历史版本", icon: Clock },
 		{ command: lockCommand, label: lockCommand === "lock" ? "加锁" : "解锁", icon: Lock },
 		{ command: "focus", label: focusMode.value ? "退出专注模式" : "专注编辑", icon: focusMode.value ? Aim : FullScreen, disabled: isMobile.value },
@@ -548,7 +554,7 @@ async function contextCommand(command) {
 		}
 		const resource = state.value.entries.find((entry) => entry.path === target.path) || (selected.value?.path === target.path ? selected.value : null);
 		if (!resource) throw Error("内容已移动或删除，请刷新列表");
-		if (target.type === "note" && ["favorite", "share", "duplicate", "export", "history", "focus"].includes(command)) {
+		if (target.type === "note" && ["favorite", "share", "duplicate", "export", "export-pdf", "export-word", "history", "focus"].includes(command)) {
 			if (selected.value?.path !== target.path || lockView.value) await openNote(resource);
 			if (selected.value?.path !== target.path || lockView.value) return;
 		}
@@ -577,6 +583,8 @@ async function resourceCommand(command, path) {
 		else if (command === "rename") renameItem(path);
 		else if (command === "duplicate") await duplicate();
 		else if (command === "export") downloadMarkdown();
+		else if (command === "export-pdf") await exportPdf();
+		else if (command === "export-word") await exportWord();
 		else if (command === "focus") focusMode.value = !focusMode.value;
 		else if (command === "wide") docWide.value = !docWide.value;
 		else if (command === "typography") typographyDialog.value = true;
@@ -826,6 +834,48 @@ function downloadMarkdown() {
 	link.download = selected.value?.path.split("/").at(-1) || "未保存笔记.md";
 	link.click();
 	setTimeout(() => URL.revokeObjectURL(blob), 1000);
+}
+async function exportPdf() {
+	// 确保在预览模式下再导出，这样有完整的 preview-doc DOM
+	const wasEdit = mode.value === "edit";
+	if (wasEdit) {
+		mode.value = "preview";
+		// 等待 Vue 渲染预览 DOM + md-editor-v3 渲染 Markdown + 图表渲染
+		await nextTick();
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	}
+	const ok = exportPreviewToPdf({
+		title: title.value || selected.value?.path?.split("/").at(-1)?.replace(/\.md$/i, ""),
+		updatedAt: docUpdatedAt.value,
+		wordCount: content.value.length,
+		todoStats: todoStats.value,
+	});
+	if (!ok && wasEdit) {
+		// 恢复编辑态
+		mode.value = "edit";
+	}
+}
+async function ensurePreviewReady() {
+	const wasEdit = mode.value === "edit";
+	if (wasEdit) {
+		mode.value = "preview";
+		await nextTick();
+		await new Promise((resolve) => setTimeout(resolve, 300));
+	}
+	return wasEdit;
+}
+async function exportWord() {
+	const wasEdit = await ensurePreviewReady();
+	try {
+		await exportPreviewToWord({
+			title: title.value || selected.value?.path?.split("/").at(-1)?.replace(/\.md$/i, ""),
+			updatedAt: docUpdatedAt.value,
+			wordCount: content.value.length,
+			todoStats: todoStats.value,
+		});
+	} finally {
+		if (wasEdit) mode.value = "edit";
+	}
 }
 function openPasswordDialog() {
 	passwordForm.value = { current: "", next: "", confirm: "" };

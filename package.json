@@ -16,6 +16,7 @@
         "@milkdown/kit": "^7.23.0",
         "@plantuml/core": "^1.2026.9",
         "@viz-js/viz": "^3.31.0",
+        "docx": "^9.16.2",
         "dompurify": "^3.2.7",
         "element-plus": "^2.14.7",
         "flowchart.js": "^1.18.1",

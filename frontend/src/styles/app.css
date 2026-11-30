@@ -3236,3 +3236,187 @@ html.dark .ns-status-menu {
 html.dark .ns-status-option:hover {
   background: rgba(255, 255, 255, 0.08);
 }
+
+/* ===== PDF 打印导出 ===== */
+@media print {
+  /* 隐藏所有非预览 UI */
+  body > *:not(.ns-print-container) {
+    display: none !important;
+  }
+  html, body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  @page {
+    size: A4;
+    margin: 18mm 16mm;
+  }
+  .ns-print-container {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+  /* 纸张宽度约 180mm 对应 A4 16mm 边距 */
+  .ns-print-title {
+    font-size: 22px !important;
+    font-weight: 600 !important;
+    line-height: 1.35 !important;
+    margin: 0 0 8px !important;
+    padding: 0 !important;
+    color: #000 !important;
+    background: transparent !important;
+    border: none !important;
+  }
+  .ns-print-meta {
+    font-size: 11px !important;
+    color: #666 !important;
+    margin: 0 0 16px !important;
+    padding: 0 !important;
+    border-bottom: 1px solid #ddd !important;
+    padding-bottom: 10px !important;
+  }
+  .ns-print-meta span + span::before {
+    content: " · ";
+    color: #999;
+  }
+  /* 复用现有 md-editor-preview 样式，但覆盖颜色确保打印正确 */
+  .ns-print-body {
+    color: #000 !important;
+    font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif !important;
+    font-size: 14px !important;
+    line-height: 1.8 !important;
+  }
+  .ns-print-body :is(h1, h2, h3, h4, h5, h6) {
+    color: #000 !important;
+    break-after: avoid !important;
+  }
+  .ns-print-body h1 { font-size: 22px !important; }
+  .ns-print-body h2 { font-size: 18px !important; }
+  .ns-print-body h3 { font-size: 15px !important; }
+  .ns-print-body :is(h4, h5, h6) { font-size: 14px !important; }
+  .ns-print-body p {
+    color: #000 !important;
+    margin: 0 0 0.9em !important;
+  }
+  .ns-print-body a {
+    color: #000 !important;
+    text-decoration: underline !important;
+  }
+  .ns-print-body pre,
+  .ns-print-body code {
+    background: #f5f5f5 !important;
+    color: #222 !important;
+    border-color: #ddd !important;
+  }
+  .ns-print-body pre {
+    border: 1px solid #ddd !important;
+    border-radius: 0 !important;
+    padding: 10px 12px !important;
+    overflow: visible !important;
+    white-space: pre-wrap !important;
+    word-wrap: break-word !important;
+    break-inside: avoid !important;
+  }
+  .ns-print-body :not(pre) > code {
+    background: #f0f0f0 !important;
+    border-radius: 3px !important;
+    padding: 1px 4px !important;
+    font-size: 0.9em !important;
+  }
+  .ns-print-body blockquote {
+    border-left: 3px solid #ccc !important;
+    background: #f9f9f9 !important;
+    color: #333 !important;
+    padding: 6px 12px !important;
+    margin: 0 0 0.9em !important;
+  }
+  .ns-print-body table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+    break-inside: avoid !important;
+  }
+  .ns-print-body :is(th, td) {
+    border: 1px solid #999 !important;
+    padding: 6px 8px !important;
+    color: #000 !important;
+    background: #fff !important;
+  }
+  .ns-print-body th {
+    background: #f0f0f0 !important;
+    font-weight: 600 !important;
+  }
+  .ns-print-body img,
+  .ns-print-body svg {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+  .ns-print-body img {
+    break-inside: avoid !important;
+  }
+  .ns-print-body figure {
+    margin: 0.5em 0 1em !important;
+    break-inside: avoid !important;
+  }
+  .ns-print-body figcaption {
+    font-size: 11px !important;
+    color: #666 !important;
+    text-align: center !important;
+    margin-top: 4px !important;
+  }
+  .ns-print-body hr {
+    border: none !important;
+    border-top: 1px solid #ccc !important;
+    margin: 1em 0 !important;
+  }
+  .ns-print-body ul,
+  .ns-print-body ol {
+    padding-left: 1.8em !important;
+    margin: 0 0 0.9em !important;
+  }
+  .ns-print-body li {
+    color: #000 !important;
+    margin: 0.15em 0 !important;
+  }
+  .ns-print-body .ns-diagram-figure,
+  .ns-print-body .ns-canvas-body {
+    border: none !important;
+    background: transparent !important;
+  }
+  .ns-print-body .ns-attachment-download,
+  .ns-print-body .ns-canvas-bar,
+  .ns-print-body .ns-image-lightbox,
+  .ns-print-body .ns-canvas-lightbox {
+    display: none !important;
+  }
+  /* 任务列表复选框用文字代替便于打印 */
+  .ns-print-body .task-list-item input[type="checkbox"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 0;
+    height: 0;
+    margin: 0;
+  }
+  .ns-print-body .task-list-item input[type="checkbox"]::before {
+    content: attr(data-print);
+    display: inline-block;
+    width: auto;
+    height: auto;
+    color: #000;
+    margin-right: 4px;
+  }
+  /* 代码块复制按钮等隐藏 */
+  .ns-print-body .md-editor-code-head,
+  .ns-print-body .md-editor-code-copy {
+    display: none !important;
+  }
+  /* 分页控制 */
+  .ns-print-body h1,
+  .ns-print-body h2,
+  .ns-print-body h3,
+  .ns-print-body table,
+  .ns-print-body pre {
+    break-after: avoid;
+  }
+}
