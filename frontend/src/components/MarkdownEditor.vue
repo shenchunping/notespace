@@ -76,7 +76,6 @@ const codeBlockIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height
 const mathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M18 4H6v2l6.5 6L6 18v2h12v-3h-7l5-5-5-5h7V4Z"/></svg>`;
 const attachIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M14.5 3A5.5 5.5 0 0 0 9 8.5v8a3.5 3.5 0 0 0 7 0V7h-2v9.5a1.5 1.5 0 0 1-3 0v-8a3.5 3.5 0 0 1 7 0V17h2V8.5A5.5 5.5 0 0 0 14.5 3Z"/></svg>`;
 const diagramIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h6v5H3V3Zm12 0h6v5h-6V3ZM3 16h6v5H3v-5Zm12 0h6v5h-6v-5ZM9 5.5h1.5V8H12v8h-1.5v2.5h-1.5V16H7.5V8H9V5.5Zm6 0V8h1.5v8H15v2.5h-1.5V16H12V8h1.5V5.5h1.5Z"/></svg>`;
-const canvasIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h7v6H3V3Zm11 0h7v6h-7V3Zm-4 9h4v3h-4v-3Zm-4 2h2v2H6v-2Zm10 0h2v2h-2v-2ZM9 15h6v6H9v-6Z"/></svg>`;
 const localFileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Zm-1 7V3.5L18.5 9H13Z"/></svg>`;
 const emojiToolIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5c2.33 0 4.31-1.46 5.11-3.5H6.89c.8 2.04 2.78 3.5 5.11 3.5Z"/></svg>`;
 const inlineMathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M4 5h9v2H6.8l3.7 4.6L6 17h7.2v2H4l4.7-6.4L4 5Zm13 0h3v2h-3V5Zm0 6h3v2h-3v-2Zm0 6h3v2h-3v-2Z"/></svg>`;
@@ -111,8 +110,6 @@ const imageTextInput = ref(null);
 const diagramMenu = ref(null);
 const diagramMenuEl = ref(null);
 const canvasEditor = ref(null);
-const canvasMenu = ref(null);
-const canvasMenuEl = ref(null);
 const cardMenu = ref(null);
 const cardMenuEl = ref(null);
 const imageWidthValue = ref("");
@@ -664,11 +661,14 @@ function enclosingCodeBlockPos(state) {
 }
 
 // 画布卡片与文本绘图共用围栏代码块结构，插入后立即打开画布编辑器。
-function insertCanvasBlock(ctx, kind, templateId = "blank") {
+function insertCanvasBlock(ctx, kind, templateId) {
 	const language = canvasLanguageOf(kind);
 	if (!language) return;
+	// 根据 kind 选择默认模板：流程图默认基础流程，思维导图默认带 3 个子节点，画板保持空白
+	const defaultTemplateByKind = { flowchart: "basic", mindmap: "default", board: "blank" };
+	const resolvedTemplateId = templateId || defaultTemplateByKind[kind] || "blank";
 	const templates = canvasTemplates(kind);
-	const template = templates.find((item) => item.id === templateId) || templates.find((item) => item.id === "blank") || templates[0];
+	const template = templates.find((item) => item.id === resolvedTemplateId) || templates.find((item) => item.id === "blank") || templates[0];
 	if (!template) return;
 	const doc = template.create();
 	const source = encodeCanvasDocument(kind, doc);
@@ -712,33 +712,6 @@ function insertInlineMath(ctx) {
 	view.focus();
 }
 
-let canvasCtx = null;
-
-function openCanvasMenu(ctx, fromSlash = false) {
-	if (fromSlash) ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key);
-	canvasCtx = ctx;
-	canvasMenu.value = { ...slashMenuCoords(ctx) };
-	nextTick(() => {
-		canvasMenuEl.value?.querySelector("button")?.focus();
-	});
-}
-
-function pickCanvasKind(kind) {
-	const ctx = canvasCtx;
-	canvasCtx = null;
-	canvasMenu.value = null;
-	if (!ctx) return;
-	insertCanvasBlock(ctx, kind);
-}
-
-function handleCanvasMenuOutside(event) {
-	if (!canvasMenu.value) return;
-	const el = canvasMenuEl.value;
-	if (el && el.contains(event.target)) return;
-	canvasMenu.value = null;
-	canvasCtx = null;
-}
-
 function openCanvasCard(card) {
 	const pos = codeBlockPosAt(card);
 	if (!editorView || pos == null) return;
@@ -747,19 +720,11 @@ function openCanvasCard(card) {
 	const kind = resolveCanvasKind(node.attrs.language);
 	if (!kind) return;
 	const decoded = decodeCanvasDocument(kind, node.textContent);
-	if (!decoded.ok) {
-		ElMessage.error(decoded.error || "画布数据无法解析");
-		return;
-	}
-	let source = node.textContent;
-	if (!source.trim()) {
-		const template = canvasTemplates(kind).find((item) => item.id === "blank");
-		source = template ? encodeCanvasDocument(kind, template.create()) : "";
-	}
+	// 解析失败也进入编辑器：由源码修复面板兜底，避免卡片内容无法挽救。
 	canvasEditor.value = {
 		kind,
-		source,
-		title: decoded.doc?.title || canvasLabelOf(kind),
+		source: node.textContent,
+		title: decoded.ok ? decoded.doc?.title || canvasLabelOf(kind) : canvasLabelOf(kind),
 		pos,
 		originalSource: node.textContent,
 	};
@@ -767,6 +732,10 @@ function openCanvasCard(card) {
 
 function closeCanvasEditor() {
 	canvasEditor.value = null;
+	nextTick(() => {
+		scheduleDecorateCodeBlocks();
+		refreshCanvasCardPreviews();
+	});
 }
 
 async function deleteCanvasCard(card) {
@@ -850,20 +819,24 @@ function handleCanvasSave(source, title) {
 	ElMessage.success("已保存");
 }
 
+// 按每张卡片自身位置取文本渲染；离屏销毁会让预览面板缺失，按下标配对会串位。
 function refreshCanvasCardPreviews() {
 	if (!editorView || !ready || disposed) return;
-	const blocks = [];
-	editorView.state.doc.descendants((node) => {
-		if (node.type.name !== "code_block") return;
+	editorView.dom.querySelectorAll(".ns-canvas-card").forEach((card) => {
+		const panel = card.querySelector(".preview-panel .preview");
+		if (!panel) return;
+		let node = null;
+		try {
+			const pos = codeBlockPosAt(card);
+			node = pos != null ? editorView.state.doc.nodeAt(pos) : null;
+		} catch {
+			// 卡片在装饰重建过程中可能已脱离文档
+			return;
+		}
+		if (!node || node.type.name !== "code_block") return;
 		const kind = resolveCanvasKind(node.attrs.language);
 		if (!kind) return;
-		blocks.push({ kind, source: node.textContent });
-	});
-	const panels = editorView.dom.querySelectorAll(".ns-canvas-card .preview-panel .preview");
-	blocks.forEach((block, index) => {
-		const panel = panels[index];
-		if (!panel) return;
-		panel.innerHTML = canvasCardPreviewHtml(block.kind, block.source);
+		panel.innerHTML = canvasCardPreviewHtml(kind, node.textContent);
 	});
 }
 
@@ -912,14 +885,12 @@ function handleToolbarClick(event) {
 	const target = event.target;
 	if (!(target instanceof Element)) return;
 	const button = target.closest(".top-bar-item");
-	if (!button || diagramMenu.value || canvasMenu.value) return;
+	if (!button || diagramMenu.value) return;
 	const title = button.querySelector("svg title")?.textContent?.trim();
 	if (!crepe) return;
 	if (title === "文本绘图") {
 		openDiagramMenu(crepe.editor.ctx);
-		return;
 	}
-	if (title === "画板") openCanvasMenu(crepe.editor.ctx);
 }
 
 function handleDiagramMenuOutside(event) {
@@ -1339,7 +1310,8 @@ function decorateCodeBlocks() {
 			const node = editorView && pos != null ? editorView.state.doc.nodeAt(pos) : null;
 			const kind = resolveCanvasKind(node?.attrs?.language || cardLanguage(card));
 			const label = canvasLabelOf(kind);
-			const color = CANVAS_LANGUAGES.find((item) => item.kind === kind)?.color || "#3370ff";
+			const definition = CANVAS_LANGUAGES.find((item) => item.kind === kind);
+			const color = definition?.color || "#3370ff";
 			const tools = card.querySelector(".tools");
 			if (tools && !tools.querySelector(".ns-canvas-title")) {
 				const title = document.createElement("span");
@@ -1349,7 +1321,13 @@ function decorateCodeBlocks() {
 			}
 			const titleEl = tools?.querySelector(".ns-canvas-title");
 			if (titleEl) {
-				titleEl.querySelector(".ns-canvas-title-dot").style.background = color;
+				const dotEl = titleEl.querySelector(".ns-canvas-title-dot");
+				const dotKey = kind || "";
+				if (dotEl && dotEl.dataset.kind !== dotKey) {
+					dotEl.dataset.kind = dotKey;
+					dotEl.innerHTML = definition?.icon || "";
+					dotEl.style.color = color;
+				}
 				const textEl = titleEl.querySelector(".ns-canvas-title-text");
 				if (textEl.textContent !== label) textEl.textContent = label;
 			}
@@ -2012,7 +1990,7 @@ function blockEditConfig() {
 			CANVAS_LANGUAGES.forEach((item) => {
 				canvasGroup.addItem(`canvas-${item.kind}`, {
 					label: `${item.label} /${item.slash}`,
-					icon: canvasIcon,
+					icon: item.icon,
 					onRun: (ctx) => insertCanvasBlock(ctx, item.kind),
 				});
 			});
@@ -2944,10 +2922,12 @@ onMounted(async () => {
 					active: () => false,
 					onRun: (ctx) => openDiagramMenu(ctx),
 				});
-				insertGroup.addItem("canvas", {
-					icon: withTooltip(canvasIcon, "画板"),
-					active: () => false,
-					onRun: (ctx) => openCanvasMenu(ctx),
+				CANVAS_LANGUAGES.forEach((item) => {
+					insertGroup.addItem(`canvas-${item.kind}`, {
+						icon: withTooltip(item.icon.replaceAll("currentColor", item.color), item.label),
+						active: () => false,
+						onRun: (ctx) => insertCanvasBlock(ctx, item.kind),
+					});
 				});
 				insertGroup.addItem("local-file", {
 					icon: withTooltip(localFileIcon, "本地文件"),
@@ -3069,7 +3049,6 @@ onMounted(async () => {
 	document.addEventListener("pointerdown", handleStatusOutside, true);
 	document.addEventListener("pointerdown", handleImagePanelOutside, true);
 	document.addEventListener("pointerdown", handleDiagramMenuOutside, true);
-	document.addEventListener("pointerdown", handleCanvasMenuOutside, true);
 	document.addEventListener("pointerdown", handleCardMenuOutside, true);
 });
 
@@ -3086,10 +3065,7 @@ onBeforeUnmount(() => {
 	document.removeEventListener("pointerdown", handleStatusOutside, true);
 	document.removeEventListener("pointerdown", handleImagePanelOutside, true);
 	document.removeEventListener("pointerdown", handleDiagramMenuOutside, true);
-	document.removeEventListener("pointerdown", handleCanvasMenuOutside, true);
 	canvasEditor.value = null;
-	canvasMenu.value = null;
-	canvasCtx = null;
 	document.removeEventListener("pointerdown", handleCardMenuOutside, true);
 	diagramToolsObserver?.disconnect();
 	diagramToolsObserver = null;
@@ -3279,9 +3255,6 @@ defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focus
 				</div>
 			</div>
 		</Teleport>
-		<div v-if="canvasMenu" ref="canvasMenuEl" class="ns-canvas-menu" :style="{ left: canvasMenu.x + 'px', top: canvasMenu.y + 'px' }" @mousedown.stop>
-			<button v-for="item in CANVAS_LANGUAGES" :key="item.kind" type="button" class="ns-canvas-menu-item" @mousedown.prevent="pickCanvasKind(item.kind)"><span class="ns-canvas-menu-dot" :style="{ background: item.color }"></span> <span class="ns-canvas-menu-text"><span class="ns-canvas-menu-label">{{ item.label }}</span> <span class="ns-canvas-menu-hint">{{ '/' + item.slash }}</span></span></button>
-		</div>
 		<ContextMenu v-if="blockMenu" :key="blockMenu.id" :x="blockMenu.x" :y="blockMenu.y" :items="blockMenu.items" @select="handleBlockMenuSelect" @close="blockMenu = null" />
 		<ContextMenu v-if="tableMenu" :key="tableMenu.id" :x="tableMenu.x" :y="tableMenu.y" :items="tableMenu.items" @select="handleTableMenuSelect" @close="tableMenu = null" />
 		<CanvasEditor v-if="canvasEditor" :kind="canvasEditor.kind" :source="canvasEditor.source" :title="canvasEditor.title" :dark="isDark" :upload-image="uploadImage" @save="handleCanvasSave" @close="closeCanvasEditor" />
@@ -4350,9 +4323,16 @@ html.dark .ns-image-handle {
 }
 .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .ns-canvas-title-dot) {
 	flex: none;
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 14px;
+	height: 14px;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .ns-canvas-title-dot svg) {
+	display: block;
+	width: 14px;
+	height: 14px;
 }
 .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card .tools .tools-button-group) {
 	display: inline-flex;
@@ -4457,57 +4437,6 @@ html.dark .ns-image-handle {
 	white-space: pre-wrap;
 	word-break: break-word;
 }
-/* 画布类型选择 */
-.ns-canvas-menu {
-	position: fixed;
-	z-index: 3600;
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	min-width: 200px;
-	max-height: 340px;
-	overflow-y: auto;
-	padding: 6px;
-	background: var(--doc-paper, #fff);
-	border: 1px solid var(--el-border-color-light, #e0e7e3);
-	border-radius: 10px;
-	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
-}
-.ns-canvas-menu-item {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	padding: 8px 10px;
-	border: none;
-	border-radius: 8px;
-	background: transparent;
-	color: var(--el-text-color-primary, #2f3b34);
-	text-align: left;
-	cursor: pointer;
-}
-.ns-canvas-menu-item:hover,
-.ns-canvas-menu-item:focus-visible {
-	background: var(--el-fill-color-light, #f2f7f4);
-	outline: none;
-}
-.ns-canvas-menu-dot {
-	flex: none;
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
-}
-.ns-canvas-menu-text {
-	display: flex;
-	flex-direction: column;
-}
-.ns-canvas-menu-label {
-	font-size: 13px;
-	font-weight: 600;
-}
-.ns-canvas-menu-hint {
-	color: var(--el-text-color-secondary, #7f9187);
-	font-size: 12px;
-}
 html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card) {
 	border-color: #2c373d;
 	background: #1b2227;
@@ -4542,14 +4471,5 @@ html.dark .wysiwyg-editor :deep(.ns-canvas-card-empty) {
 }
 html.dark .wysiwyg-editor :deep(.ns-canvas-card-error) {
 	color: #f08c8c;
-}
-html.dark .ns-canvas-menu {
-	background: #1f2a25;
-	border-color: #364640;
-	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
-}
-html.dark .ns-canvas-menu-item:hover,
-html.dark .ns-canvas-menu-item:focus-visible {
-	background: rgba(255, 255, 255, 0.08);
 }
 </style>

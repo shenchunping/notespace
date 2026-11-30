@@ -1,9 +1,14 @@
 // 画布内核常量与主题定义。
 
+const STROKE = 'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"';
+
 export const CANVAS_LANGUAGES = [
-	{ kind: 'board', language: 'ns-board', label: '画板', slash: 'hb', color: '#3370ff', defaultTitle: '未命名画板' },
-	{ kind: 'mindmap', language: 'ns-mindmap', label: '思维导图', slash: 'swdt', color: '#7b61ff', defaultTitle: '未命名导图' },
-	{ kind: 'flowchart', language: 'ns-flowchart', label: '流程图', slash: 'lct', color: '#00a870', defaultTitle: '未命名流程图' }
+	{ kind: 'board', language: 'ns-board', label: '画板', slash: 'hb', color: '#3370ff', defaultTitle: '未命名画板',
+		icon: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" ${STROKE}><rect x="3.2" y="3.2" width="7.6" height="7.6" rx="1.5"/><circle cx="16.5" cy="7" r="3.8"/><rect x="3.2" y="13.2" width="7.6" height="7.6" rx="1.5"/><path d="M12.5 17h7.5M16.3 14v6.2"/></svg>` },
+	{ kind: 'mindmap', language: 'ns-mindmap', label: '思维导图', slash: 'swdt', color: '#7b61ff', defaultTitle: '未命名导图',
+		icon: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" ${STROKE}><circle cx="12" cy="12" r="3.3"/><circle cx="4.2" cy="5.2" r="1.8"/><circle cx="19.8" cy="5.2" r="1.8"/><circle cx="4.2" cy="18.8" r="1.8"/><circle cx="19.8" cy="18.8" r="1.8"/><path d="M9.3 9.3L5.8 6.7M14.7 9.3l3.5-2.6M9.3 14.7l-3.5 2.6M14.7 14.7l3.5 2.6"/></svg>` },
+	{ kind: 'flowchart', language: 'ns-flowchart', label: '流程图', slash: 'lct', color: '#00a870', defaultTitle: '未命名流程图',
+		icon: `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" ${STROKE}><rect x="6.2" y="2.8" width="11.6" height="4.4" rx="2.2"/><rect x="6.2" y="9.8" width="11.6" height="4.4" rx="1"/><path d="M6.2 17.5 12 13l5.8 4.5L12 22z"/><path d="M12 7.2v2.6M12 14.2v3.3"/></svg>` }
 ];
 
 export const ZOOM_MIN = 0.1;

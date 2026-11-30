@@ -293,6 +293,15 @@ function flowUsecase() {
 	return createFlowchartDoc({ title: 'UML 用例', nodes: [actor, ...usecases], edges });
 }
 
+function mindmapDefault() {
+	const root = mindNode(
+		'思维导图',
+		[mindNode('新建节点'), mindNode('新建节点'), mindNode('新建节点')],
+		{ fontSize: 18, bold: true }
+	);
+	return createMindmapDoc({ title: '思维导图', layout: 'both', theme: 'default', root });
+}
+
 function mindmapProject() {
 	const root = mindNode(
 		'项目计划',
@@ -341,6 +350,7 @@ export function canvasTemplates(kind) {
 	}
 	if (kind === 'mindmap') {
 		return [
+			{ id: 'default', label: '默认模板', description: '中心主题 + 3 个子节点', create: mindmapDefault },
 			{ id: 'blank', label: '空白', description: '只有一个中心主题', create: () => createMindmapDoc({ title: '未命名导图' }) },
 			{ id: 'project', label: '项目计划', description: '阶段拆解与任务分支', create: mindmapProject },
 			{ id: 'meeting', label: '会议纪要', description: '议题、结论与待办', create: mindmapMeeting },

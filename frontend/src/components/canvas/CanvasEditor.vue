@@ -183,6 +183,7 @@ let lastSourceRef = "";
 let lastCommitLabel = "";
 let lastCommitAt = 0;
 let lastShapeId = "process";
+let pendingShapeId = "";
 let pendingImageNodeId = "";
 let pendingImagePoint = null;
 
@@ -659,6 +660,16 @@ function shapeItem(id) {
 	return null;
 }
 
+const LANE_SHAPE_IDS = new Set(["laneH", "laneV", "swimlane-horizontal", "swimlane-vertical"]);
+
+function isLaneShape(id) {
+	return LANE_SHAPE_IDS.has(id);
+}
+
+function laneOrientationOf(id) {
+	return id === "laneV" || id === "swimlane-vertical" ? "vertical" : "horizontal";
+}
+
 function defaultShapeId() {
 	return props.kind === "flowchart" ? lastShapeId : "roundRect";
 }
@@ -781,7 +792,7 @@ function onPointerDown(payload) {
 			selectedEdges.value = [];
 			return startMove(payload, point, node);
 		}
-		return startShapeDrag(point, payload, tool.value);
+		return placeShapeAt(point, tool.value);
 	}
 	if (tool.value === "text") return createTextAt(point, "text");
 	if (tool.value === "sticky" || tool.value === "note") return createTextAt(point, "sticky");
@@ -906,40 +917,40 @@ function startMarquee(payload, point) {
 	marquee.value = { x: point.x, y: point.y, w: 0, h: 0 };
 }
 
-function startShapeDrag(point, payload, type) {
-	const lane = type === "lane";
-	const shape = lane ? (props.kind === "flowchart" ? "laneH" : "laneH") : defaultShapeId();
-	const item = lane ? { w: 480, h: 180 } : shapeItem(shape) || { w: 160, h: 80 };
+// 放置形状：优先使用形状库/工具条选中的形状，放置一次后自动回到选择工具。
+function placeShapeAt(point, type) {
+	const forceLane = type === "lane";
+	const shape = forceLane ? "laneH" : pendingShapeId || defaultShapeId();
+	pendingShapeId = "";
+	const lane = forceLane || isLaneShape(shape);
+	const sticky = shape === "sticky";
+	const item = shapeItem(shape) || (lane ? { w: 480, h: 180 } : { w: 160, h: 80 });
 	const node = buildNode({
-		type: lane ? "lane" : "shape",
+		type: lane ? "lane" : sticky ? "sticky" : "shape",
 		shape,
-		orientation: lane ? "horizontal" : undefined,
-		x: point.x,
-		y: point.y,
-		w: 1,
-		h: 1,
-		style: lane ? { fill: "#f7f8fa", stroke: "#d9dedb", radius: 6 } : shapeDefaultStyle()
+		orientation: laneOrientationOf(shape),
+		x: Math.round(point.x - item.w / 2),
+		y: Math.round(point.y - item.h / 2),
+		w: item.w,
+		h: item.h,
+		style: lane
+			? { fill: "#f7f8fa", stroke: "#d9dedb", radius: 6 }
+			: sticky
+				? { fill: STICKY_COLORS[0], stroke: "#e8d9a8" }
+				: shapeDefaultStyle()
 	});
 	node.z = maxZ(doc.value) + 1;
 	node.text = "";
-	doc.value.nodes.push(node);
+	commit(lane ? "插入泳道" : "插入形状", draft => {
+		draft.nodes.push(node);
+		if (lane) {
+			sendToBack(draft, [node.id]);
+			assignLaneMembership(draft);
+		}
+	});
 	selection.value = [node.id];
 	selectedEdges.value = [];
-	drag.value = {
-		mode: lane ? "lane" : "shape",
-		nodeId: node.id,
-		item,
-		startWorld: { ...point },
-		startScreen: { ...payloadScreen(payload, point) },
-		moved: false,
-		baseDoc: cloneDocBeforeNode(node.id)
-	};
-}
-
-function cloneDocBeforeNode(nodeId) {
-	const base = cloneDoc(doc.value);
-	base.nodes = base.nodes.filter(node => node.id !== nodeId);
-	return base;
+	tool.value = "select";
 }
 
 function startPen(point) {
@@ -1019,18 +1030,6 @@ function onPointerMove(payload) {
 			const next = ((current.startRotation + angle - current.startAngle) % 360 + 360) % 360;
 			node.rotation = Math.round(next * 10) / 10;
 			current.moved = true;
-			break;
-		}
-		case "shape":
-		case "lane": {
-			const node = findNode(doc.value, current.nodeId);
-			if (!node) break;
-			const rect = normalizeRect(current.startWorld, point);
-			node.x = rect.x;
-			node.y = rect.y;
-			node.w = Math.max(1, rect.w);
-			node.h = Math.max(1, rect.h);
-			if (rect.w > 8 || rect.h > 8) current.moved = true;
 			break;
 		}
 		case "pen": {
@@ -1135,10 +1134,6 @@ function onPointerUp(payload) {
 			if (current.moved) commit("旋转");
 			drag.value = null;
 			break;
-		case "shape":
-		case "lane":
-			finishShapeDrag(current);
-			break;
 		case "pen":
 			finishPen(current);
 			break;
@@ -1166,27 +1161,6 @@ function finishMarquee(current) {
 	}
 	marquee.value = null;
 	drag.value = null;
-}
-
-function finishShapeDrag(current) {
-	const node = findNode(doc.value, current.nodeId);
-	drag.value = null;
-	if (!node) return;
-	if (!current.moved || node.w < 8 || node.h < 8) {
-		const item = current.item || { w: 160, h: 80 };
-		node.w = item.w;
-		node.h = item.h;
-		node.x = current.startWorld.x - item.w / 2;
-		node.y = current.startWorld.y - item.h / 2;
-	}
-	if (current.mode === "lane") {
-		commit("创建泳道", draft => {
-			sendToBack(draft, [node.id]);
-			assignLaneMembership(draft);
-		});
-	} else {
-		commit("创建形状");
-	}
 }
 
 function finishPen(current) {
@@ -1812,6 +1786,8 @@ function setTool(id) {
 		openShapeLibrary();
 		return;
 	}
+	// 进入形状模式时确定本次待放置的形状：优先沿用形状库刚选的形状。
+	if (next === "shape" && !pendingShapeId) pendingShapeId = defaultShapeId();
 	cancelPath();
 	cancelDrag();
 	editingText.value = null;
@@ -1918,14 +1894,15 @@ function onShapePick(shapeId, item) {
 	if (!doc.value) return;
 	const size = item || shapeItem(shapeId) || { w: 160, h: 80 };
 	const center = viewportCenterWorld();
-	const lane = shapeId === "laneH" || shapeId === "laneV";
+	const lane = isLaneShape(shapeId);
 	const sticky = shapeId === "sticky";
-	if (props.kind === "flowchart") lastShapeId = shapeId;
+	if (props.kind === "flowchart" && !lane) lastShapeId = shapeId;
+	pendingShapeId = shapeId;
 	commit(lane ? "插入泳道" : "插入形状", draft => {
 		const node = buildNode({
 			type: lane ? "lane" : sticky ? "sticky" : "shape",
 			shape: shapeId,
-			orientation: shapeId === "laneV" ? "vertical" : "horizontal",
+			orientation: laneOrientationOf(shapeId),
 			x: Math.round(center.x - size.w / 2),
 			y: Math.round(center.y - size.h / 2),
 			w: size.w,
@@ -1945,6 +1922,7 @@ function onShapePick(shapeId, item) {
 		selection.value = [node.id];
 		selectedEdges.value = [];
 	});
+	tool.value = "select";
 }
 
 function onTemplatePick(templateId) {
@@ -2143,6 +2121,17 @@ function cancelInteraction() {
 }
 
 // ---------- 快捷键 ----------
+// 保存快捷键用捕获阶段拦截：画布打开时 Ctrl/Cmd+S 应保存画布，而不是只刷新笔记正文。
+function onSaveShortcut(event) {
+	if (!doc.value) return;
+	if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+	if (String(event.key).toLowerCase() !== "s") return;
+	event.preventDefault();
+	event.stopImmediatePropagation();
+	if (mindEditor.visible) saveMindEditor();
+	saveDocument();
+}
+
 function onKeyDown(event) {
 	if (!doc.value) return;
 	if (isEditableTarget(event.target)) {
@@ -2265,17 +2254,26 @@ function runAction(action) {
 			else if (props.kind === "flowchart" && tool.value === "shape") openShapeLibrary();
 			else setTool("shape");
 			break;
+		case "tool.path":
+			if (props.kind === "board") setTool("path");
+			break;
 		case "tool.sticky":
 			if (props.kind !== "mindmap") setTool("sticky");
 			break;
 		case "tool.lane":
 			if (props.kind !== "mindmap") setTool("lane");
 			break;
+		case "tool.mindmap":
+			if (props.kind === "board") setTool("mindmap");
+			break;
 		case "edit.undo":
 			undo();
 			break;
 		case "edit.redo":
 			redo();
+			break;
+		case "edit.save":
+			saveDocument();
 			break;
 		case "edit.copy":
 			copySelection();
@@ -3122,6 +3120,7 @@ watch(
 onMounted(() => {
 	isNarrow.value = typeof window !== "undefined" && window.innerWidth < 900;
 	initEditor();
+	window.addEventListener("keydown", onSaveShortcut, true);
 	window.addEventListener("keydown", onKeyDown);
 	window.addEventListener("keyup", onKeyUp);
 	window.addEventListener("resize", onResize);
@@ -3138,6 +3137,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+	window.removeEventListener("keydown", onSaveShortcut, true);
 	window.removeEventListener("keydown", onKeyDown);
 	window.removeEventListener("keyup", onKeyUp);
 	window.removeEventListener("resize", onResize);
@@ -3161,7 +3161,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-	<div class="ns-canvas-editor" :class="{ 'is-dark': isDark }" @contextmenu.prevent>
+	<div class="ns-canvas-editor" :class="{ 'is-dark': isDark }" @contextmenu.prevent.stop>
 		<div v-if="error" class="ns-canvas-error">
 			<div class="ns-canvas-error-card">
 				<div class="ns-canvas-error-title">无法打开 {{ kindLabel }}</div>

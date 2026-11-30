@@ -148,12 +148,15 @@ function polylinePath(points, closed, smooth) {
 function renderShapeNode(node, style, ctx) {
 	const geo = shapePath(node.shape, node.w, node.h);
 	const fill = style.fill || '#ffffff';
-	const attrs = strokeAttrs(style, fill);
+	const baseAttrs = strokeAttrs(style, fill);
+	const attrs = geo.dash ? `${baseAttrs} stroke-dasharray="4 3"` : baseAttrs;
 	const shapeMarkup =
 		geo.kind === 'ellipse'
 			? `<ellipse cx="${fmt(geo.cx)}" cy="${fmt(geo.cy)}" rx="${fmt(geo.rx)}" ry="${fmt(geo.ry)}" ${attrs}/>`
-			: `<path d="${geo.d}" ${attrs}/>`;
-	return `${shapeMarkup}${nodeTextMarkup(node, style, ctx)}`;
+			: geo.d ? `<path d="${geo.d}" ${attrs}/>` : '';
+	const lineAttrs = strokeAttrs(style, 'none');
+	const lineMarkup = (geo.lines || []).map(d => `<path d="${d}" ${lineAttrs}/>`).join('');
+	return `${shapeMarkup}${lineMarkup}${nodeTextMarkup(node, style, ctx)}`;
 }
 
 function renderTextNode(node, style, ctx) {

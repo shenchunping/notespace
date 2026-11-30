@@ -1,0 +1,30 @@
+# Checklist
+
+- [x] `lucide-vue-next` 已加入根目录 `package.json` 与 `package-lock.json`，未引入全量图标或运行时 CDN
+- [x] `editor-icons.js` 保留 Lucide 的 ISC 版权说明
+- [x] `editor-icons.js` 以语义名称覆盖表格、图片、绘图所需的全部图标
+- [x] `EditorIcon.vue` 支持 `name` 与 `size`，未命中名称时不抛错且不破坏布局
+- [x] `EditorIcon.vue` 默认 `stroke-width: 1.6`、`currentColor`、`aria-hidden`
+- [x] 提供 `renderEditorIcon` 命令式渲染助手，绘图头部图标与 Vue 组件同源
+- [x] 表格宽度、全屏/还原、边框、表头、底色、对齐、合并、取消合并、更多均使用 Lucide 图标
+- [x] 表格下拉箭头不再使用 `ArrowDown` 或 `▾` 字符，统一为线性下拉图标
+- [x] 表格表头、配色、宽度、对齐的当前项勾选图标统一
+- [x] 表格按钮仍为 28×28px，文字按钮与箭头按钮宽度不变，工具条无横向滚动
+- [x] 表格全屏时显示还原图标，非全屏显示最大化图标，边框开关激活态仍正确
+- [x] 存在合并单元格时仍显示「取消合并」文字按钮，并使用拆分图标
+- [x] 图片一级工具条的对齐、尺寸、图注、替换、更多图标为 18px
+- [x] 图片「更多」面板的文本、外观、操作三组图标全部替换，行高与分组结构不变
+- [x] 图片删除行仍为危险色，描边/阴影勾选状态显示正确
+- [x] 图片工具条的 30×30px 按钮、8px 圆角、1×16px 分隔线保持不变
+- [x] 绘图头部全屏按钮使用统一最大化/还原图标，按钮尺寸与位置不变
+- [x] 绘图语言与模板下拉不再显示 `▾` 字符，使用统一线性下拉箭头
+- [x] 双栏编辑态预览开关显示眼睛图标与「预览」，仅预览态显示铅笔图标与「编辑」
+- [x] 预览开关的点击、文案与双栏/仅预览布局切换行为不变
+- [x] 普通代码块全屏按钮使用同一套最大化/还原图标
+- [x] 页面中不再存在被替换的 `imageAlign*Icon`、`imageSizeIcon`、`imageCaptionIcon`、`imageReplaceIcon`、`imageMoreIcon` 行内 SVG
+- [x] 替换后不再使用的 Element Plus 图标导入已清理，未替换区域仍正常编译
+- [x] 激活态图标使用按钮主色，禁用态透明度与按钮一致，深色主题下无需单独指定图标颜色
+- [x] 所有按钮的 `title`、`aria-label`、命令与禁用条件保持不变
+- [x] 未直接引入语雀私有 SVG 或 Iconfont 资源
+- [x] `npm run format:templates` 已执行，模板缩进无额外变化
+- [x] 三个改动 SFC 通过 `@vue/compiler-sfc` 编译检查
