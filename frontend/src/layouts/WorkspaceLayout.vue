@@ -38,6 +38,7 @@ import {
 	Sunny,
 	Printer,
 	DocumentCopy,
+	Loading,
 } from "@element-plus/icons-vue";
 import { api, uploadFile } from "../api/client.js";
 import { createSaveQueue } from "../utils/save-queue.js";
@@ -213,7 +214,7 @@ const shareExpiryOptions = [
 ];
 const itemDialog = ref(false),
 	itemBusy = ref(false),
-	itemForm = ref({ kind: "note", name: "", parent: "", from: "" });
+	itemForm = ref({ kind: "note", name: "", parent: "", from: "", mode: "create" });
 const lockView = ref(null),
 	lockPath = ref(""),
 	unlockPath = ref(""),
@@ -229,7 +230,38 @@ const lockDialog = ref(false),
 const historyDialog = ref(false),
 	history = ref([]),
 	historyPreview = ref(null),
-	historyBusy = ref(false);
+	historyBusy = ref(false),
+	historyTab = ref("all");
+const exportDialog = ref(false),
+	exportBusy = ref(false),
+	exportTarget = ref("");
+const activeNoteIndex = ref(-1);
+const historyTabs = [
+	{ label: "全部记录", value: "all" },
+	{ label: "版本", value: "versions" },
+	{ label: "本地缓存", value: "local" },
+];
+const isLocalVersion = (version) => /离线|缓存/.test(version?.reason || "");
+const versionAuthor = (version) => version?.author || version?.operator || "我";
+const historyFiltered = computed(() => {
+	if (historyTab.value === "local") return [];
+	if (historyTab.value === "versions") return history.value.filter((version) => !isLocalVersion(version));
+	return history.value;
+});
+function selectHistoryVersion(id) {
+	const version = history.value.find((item) => item.id === id);
+	if (version) act(() => previewVersion(version));
+}
+watch(historyTab, (tab) => {
+	if (!historyDialog.value) return;
+	if (tab === "local") {
+		historyPreview.value = null;
+		return;
+	}
+	if (!historyFiltered.value.some((version) => version.id === historyPreview.value?.id) && historyFiltered.value.length) {
+		act(() => previewVersion(historyFiltered.value[0]));
+	}
+});
 const loadingNavigation = ref(0);
 const selectedTrash = ref(null);
 const checkedTrashIds = ref([]), trashBatchBusy = ref(false), trashBatchError = ref("");
@@ -474,7 +506,8 @@ function folderMenuItems(resource) {
 	return [
 		{ command: "new", label: "新建笔记", icon: Plus },
 		{ command: "new-folder", label: "添加文件夹", icon: FolderOpened },
-		{ command: "rename", label: "移动/重命名", icon: EditPen },
+		{ command: "rename", label: "重命名", icon: EditPen },
+		{ command: "move", label: "移动到", icon: FolderOpened },
 		{ command: resource?.ownLock ? "unlock-remove" : "lock", label: resource?.ownLock ? "取消锁定" : "锁定", icon: Lock },
 		{ command: "delete", label: "移入回收站", icon: Delete, divided: true, danger: true },
 	].map((item) => ({ ...item, disabled: uploading.value || !resource }));
@@ -493,13 +526,12 @@ function noteMenuItems(resource) {
 	const lockCommand = resource?.ownLock ? "unlock-remove" : resource?.protected && resource?.locked ? "unlock-note" : "lock";
 	return [
 		{ command: "new", label: "新建笔记", icon: Plus },
-		{ command: "rename", label: "重命名/移动", icon: EditPen },
-		{ command: "duplicate", label: "复制笔记", icon: CopyDocument },
+		{ command: "rename", label: "重命名", icon: EditPen },
+		{ command: "move", label: "移动到", icon: FolderOpened },
+		{ command: "duplicate", label: "创建副本", icon: CopyDocument },
 		{ command: "favorite", label: favorited ? "取消收藏" : "收藏", icon: favorited ? StarFilled : Star, favorited },
 		{ command: shared ? "revoke-share" : "share", label: shared ? "取消分享" : "分享笔记", icon: Share, disabled: !shared && !!resource?.protected },
-		{ command: "export", label: "导出Markdown", icon: Download },
-		{ command: "export-pdf", label: "导出PDF", icon: Printer },
-		{ command: "export-word", label: "导出Word", icon: DocumentCopy },
+		{ command: "export", label: "导出", icon: Download },
 		{ command: "history", label: "历史版本", icon: Clock },
 		{ command: lockCommand, label: lockCommand === "lock" ? "加锁" : "解锁", icon: Lock },
 		{ command: "focus", label: focusMode.value ? "退出专注模式" : "专注编辑", icon: focusMode.value ? Aim : FullScreen, disabled: isMobile.value },
@@ -507,15 +539,18 @@ function noteMenuItems(resource) {
 		{ command: "delete", label: "移入回收站", icon: Delete, divided: true, danger: true },
 	].map((item) => ({ ...item, disabled: item.disabled || uploading.value || !resource }));
 }
-const editorMenuItems = computed(() => [
-	{ command: "save", label: "保存笔记", icon: Check, disabled: saveStatus.value === "已保存" },
-	{ command: "attachment", label: "附件（" + attachments.value.length + "）", icon: Paperclip },
-	{ command: "upload", label: "上传文件", icon: UploadFilled, disabled: uploading.value },
-	...noteMenuItems(selected.value),
-	{ command: "typography", label: "排版设置", icon: Setting },
-	{ command: "fullscreen", label: isFullscreen.value ? "退出全屏" : "全屏显示", icon: FullScreen },
-	{ command: "code-fullscreen", label: "代码块全屏", icon: FullScreen },
-]);
+const editorMenuItems = computed(() => {
+	const fileItems = noteMenuItems(selected.value).filter((item) => item.command !== "favorite").map((item, index) => ({ ...item, divided: index === 0 || item.divided }));
+	return [
+		{ command: "save", label: "保存笔记", icon: Check, disabled: saveStatus.value === "已保存" },
+		{ command: "attachment", label: "附件（" + attachments.value.length + "）", icon: Paperclip },
+		{ command: "upload", label: "上传文件", icon: UploadFilled, disabled: uploading.value },
+		...fileItems,
+		{ command: "typography", label: "排版设置", icon: Setting, divided: true },
+		{ command: "fullscreen", label: isFullscreen.value ? "退出全屏" : "全屏显示", icon: FullScreen },
+		{ command: "code-fullscreen", label: "代码块全屏", icon: FullScreen },
+	];
+});
 const contextItems = computed(() => {
 	const target = contextMenu.value;
 	if (!target) return [];
@@ -538,6 +573,14 @@ function openEditorContext(event) {
 	const path = selected.value?.path || (lockView.value?.type === "note" ? lockView.value.path : "");
 	openContextMenu(event, path ? "note" : "empty", path);
 }
+const NOTE_OPEN_COMMANDS = ["favorite", "share", "duplicate", "export", "history", "focus"];
+async function openNoteForCommand(path, command) {
+	if (!NOTE_OPEN_COMMANDS.includes(command)) return true;
+	const resource = state.value.entries.find((entry) => entry.path === path) || (selected.value?.path === path ? selected.value : null);
+	if (!resource) throw Error("内容已移动或删除，请刷新列表");
+	if (selected.value?.path !== path || lockView.value) await openNote(resource);
+	return selected.value?.path === path && !lockView.value;
+}
 async function contextCommand(command) {
 	const target = contextMenu.value;
 	contextMenu.value = null;
@@ -554,11 +597,16 @@ async function contextCommand(command) {
 		}
 		const resource = state.value.entries.find((entry) => entry.path === target.path) || (selected.value?.path === target.path ? selected.value : null);
 		if (!resource) throw Error("内容已移动或删除，请刷新列表");
-		if (target.type === "note" && ["favorite", "share", "duplicate", "export", "export-pdf", "export-word", "history", "focus"].includes(command)) {
-			if (selected.value?.path !== target.path || lockView.value) await openNote(resource);
-			if (selected.value?.path !== target.path || lockView.value) return;
+		if (target.type === "note" && NOTE_OPEN_COMMANDS.includes(command)) {
+			if (!(await openNoteForCommand(target.path, command))) return;
 		}
 		await resourceCommand(command, target.path);
+	});
+}
+async function noteCardCommand(note, command) {
+	await act(async () => {
+		if (!(await openNoteForCommand(note.path, command))) return;
+		await resourceCommand(command, note.path);
 	});
 }
 watch([section, folder, ready, () => selected.value?.path], () => { contextMenu.value = null; });
@@ -581,10 +629,9 @@ async function resourceCommand(command, path) {
 		else if (command === "relock") await relock(path);
 		else if (command === "history") await openHistory();
 		else if (command === "rename") renameItem(path);
+		else if (command === "move") moveItem(path);
 		else if (command === "duplicate") await duplicate();
-		else if (command === "export") downloadMarkdown();
-		else if (command === "export-pdf") await exportPdf();
-		else if (command === "export-word") await exportWord();
+		else if (command === "export") exportDialog.value = true;
 		else if (command === "focus") focusMode.value = !focusMode.value;
 		else if (command === "wide") docWide.value = !docWide.value;
 		else if (command === "typography") typographyDialog.value = true;
@@ -597,6 +644,7 @@ async function resourceCommand(command, path) {
 }
 async function openHistory() {
 	await flush();
+	historyTab.value = "all";
 	historyPreview.value = null;
 	history.value = (await guardedApi("/versions?path=" + encodeURIComponent(selected.value.path))).versions;
 	historyDialog.value = true;
@@ -835,24 +883,22 @@ function downloadMarkdown() {
 	link.click();
 	setTimeout(() => URL.revokeObjectURL(blob), 1000);
 }
-async function exportPdf() {
-	// 确保在预览模式下再导出，这样有完整的 preview-doc DOM
-	const wasEdit = mode.value === "edit";
-	if (wasEdit) {
-		mode.value = "preview";
-		// 等待 Vue 渲染预览 DOM + md-editor-v3 渲染 Markdown + 图表渲染
-		await nextTick();
-		await new Promise((resolve) => setTimeout(resolve, 200));
-	}
-	const ok = exportPreviewToPdf({
+function exportPayload() {
+	return {
 		title: title.value || selected.value?.path?.split("/").at(-1)?.replace(/\.md$/i, ""),
 		updatedAt: docUpdatedAt.value,
 		wordCount: content.value.length,
 		todoStats: todoStats.value,
-	});
-	if (!ok && wasEdit) {
-		// 恢复编辑态
-		mode.value = "edit";
+	};
+}
+async function exportPdf() {
+	const wasEdit = await ensurePreviewReady();
+	try {
+		const { ok, error } = await exportPreviewToPdf(exportPayload());
+		if (ok) ElMessage.success("已导出 PDF");
+		else ElMessage.error(error || "导出失败");
+	} finally {
+		if (wasEdit) mode.value = "edit";
 	}
 }
 async function ensurePreviewReady() {
@@ -867,14 +913,30 @@ async function ensurePreviewReady() {
 async function exportWord() {
 	const wasEdit = await ensurePreviewReady();
 	try {
-		await exportPreviewToWord({
-			title: title.value || selected.value?.path?.split("/").at(-1)?.replace(/\.md$/i, ""),
-			updatedAt: docUpdatedAt.value,
-			wordCount: content.value.length,
-			todoStats: todoStats.value,
-		});
+		const { ok, error } = await exportPreviewToWord(exportPayload());
+		if (ok) ElMessage.success("已导出 Word");
+		else ElMessage.error(error || "导出失败");
 	} finally {
 		if (wasEdit) mode.value = "edit";
+	}
+}
+async function runExport(target) {
+	if (exportBusy.value) return;
+	if (target === "markdown") {
+		downloadMarkdown();
+		ElMessage.success("已导出 Markdown");
+		exportDialog.value = false;
+		return;
+	}
+	exportBusy.value = true;
+	exportTarget.value = target;
+	try {
+		if (target === "pdf") await exportPdf();
+		else await exportWord();
+		exportDialog.value = false;
+	} finally {
+		exportBusy.value = false;
+		exportTarget.value = "";
 	}
 }
 function openPasswordDialog() {
@@ -1013,7 +1075,7 @@ function newItem(kind = "note", parent = folder.value) {
 	error.value = "";
 	navOpen.value = false;
 	if (kind === "note") return createUntitledNote(parent);
-	itemForm.value = { kind, name: "", parent, from: "" };
+	itemForm.value = { kind, name: "", parent, from: "", mode: "create" };
 	itemDialog.value = true;
 }
 function renameItem(path) {
@@ -1024,6 +1086,21 @@ function renameItem(path) {
 		name: state.value.entries.find((e) => e.path === path)?.type === "folder" ? path.split("/").at(-1) : noteName(path),
 		parent: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "",
 		from: path,
+		mode: "rename",
+	};
+	itemDialog.value = true;
+	navOpen.value = false;
+}
+function moveItem(path) {
+	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
+	error.value = "";
+	const entry = state.value.entries.find((e) => e.path === path);
+	itemForm.value = {
+		kind: entry?.type || "note",
+		name: entry?.type === "folder" ? path.split("/").at(-1) : noteName(path),
+		parent: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "",
+		from: path,
+		mode: "move",
 	};
 	itemDialog.value = true;
 	navOpen.value = false;
@@ -1033,8 +1110,8 @@ async function submitItem() {
 	itemBusy.value = true;
 	await act(async () => {
 		await flush();
-		const form = itemForm.value,
-			name = form.name.trim();
+		const form = itemForm.value;
+		const name = form.mode === "move" ? (form.from.split("/").at(-1) || "").replace(/\.md$/i, "") : form.name.trim();
 		if (!name || /[\\/:*?"<>|]/.test(name) || name.startsWith(".")) throw Error("名称不能为空，且不能包含路径分隔符或特殊字符");
 		const key = (form.parent ? form.parent + "/" : "") + name + (form.kind === "note" ? ".md" : "");
 		if (form.from === key) {
@@ -1052,7 +1129,15 @@ async function submitItem() {
 			});
 		const previous = selected.value?.path;
 		await load();
-		if (form.kind === "note") {
+		if (form.mode === "move") {
+			// 移动不改变当前浏览位置，仅在移动的是已打开内容时同步选中路径
+			if (form.kind === "note" && previous === form.from) {
+				await openNote(state.value.entries.find((e) => e.path === key));
+			} else if (form.kind === "folder" && previous?.startsWith(form.from + "/")) {
+				selected.value = null;
+				await openNote(state.value.entries.find((e) => e.path === key + previous.slice(form.from.length)));
+			}
+		} else if (form.kind === "note") {
 			selected.value = null;
 			await openNote(state.value.entries.find((e) => e.path === key));
 			section.value = "all";
@@ -1063,7 +1148,7 @@ async function submitItem() {
 		}
 		if (form.kind === "folder" && folder.value === form.from) folder.value = key;
 		itemDialog.value = false;
-		ElMessage.success(form.from ? "已更新名称与位置" : "创建成功");
+		ElMessage.success(form.mode === "move" ? "已移动到新位置" : form.from ? "已更新名称与位置" : "创建成功");
 	});
 	itemBusy.value = false;
 }
@@ -1392,11 +1477,65 @@ function beforeUnload(e) {
 		e.returnValue = "";
 	}
 }
+function clearSearch() {
+	query.value = "";
+	searchInput.value?.blur?.();
+}
+function focusNote(index) {
+	if (!notes.value.length) return;
+	activeNoteIndex.value = Math.min(Math.max(index, 0), notes.value.length - 1);
+	const path = notes.value[activeNoteIndex.value]?.path;
+	if (!path) return;
+	nextTick(() => {
+		const card = document.querySelector(`.note-card[data-path="${CSS.escape(path)}"]`);
+		if (!card) return;
+		card.focus({ preventScroll: true });
+		card.scrollIntoView({ block: "nearest" });
+	});
+}
+function onNotesKeydown(e) {
+	if (section.value === "trash") return;
+	if (e.target?.closest?.("input, textarea")) return;
+	const note = notes.value[activeNoteIndex.value];
+	if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+		if (!notes.value.length) return;
+		e.preventDefault();
+		focusNote(activeNoteIndex.value + (e.key === "ArrowDown" ? 1 : -1));
+	} else if (e.key === "Enter") {
+		if (!note) return;
+		e.preventDefault();
+		act(() => openNote(note));
+	} else if (e.key === "F2") {
+		if (!note) return;
+		e.preventDefault();
+		renameItem(note.path);
+	} else if (e.key === "Delete") {
+		if (!note) return;
+		e.preventDefault();
+		act(() => removeItem(note.path));
+	} else if (e.key === "Escape") {
+		activeNoteIndex.value = -1;
+		e.currentTarget?.focus?.();
+	}
+}
+watch([() => notes.value.length, section, folder], () => {
+	activeNoteIndex.value = -1;
+});
 function keydown(e) {
 	if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
 		e.preventDefault();
 		if (isMobile.value) mobilePane.value = "list";
 		nextTick(() => searchInput.value?.focus());
+		return;
+	}
+	if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "j") {
+		e.preventDefault();
+		if (isMobile.value) mobilePane.value = "list";
+		nextTick(() => {
+			searchInput.value?.focus();
+			if (searchInput.value?.select) searchInput.value.select();
+			else searchInput.value?.input?.select?.();
+		});
 		return;
 	}
 	if (isMobile.value && navOpen.value) {
@@ -1609,7 +1748,7 @@ onBeforeUnmount(() => {
 				<el-tooltip v-if="sidebarCollapsed && !isMobile" content="展开侧栏">
 					<el-button class="sidebar-expand-button" text :icon="Expand" @click="sidebarCollapsed = false" aria-label="展开侧栏" aria-controls="folder-sidebar" :aria-expanded="false" />
 				</el-tooltip>
-				<el-input ref="searchInput" v-model="query" :disabled="folderUnlock" :prefix-icon="Search" clearable placeholder="搜索笔记 Ctrl+Shift+F" aria-label="搜索笔记标题和正文" />
+				<el-input ref="searchInput" v-model="query" :disabled="folderUnlock" :prefix-icon="Search" clearable placeholder="搜索笔记 ⌘J / Ctrl+Shift+F" aria-label="搜索笔记标题和正文" @keydown.esc="clearSearch" />
 				<el-tooltip content="刷新列表">
 					<el-button text :icon="Refresh" class="list-toolbar-button" @click="refresh" aria-label="刷新列表" />
 				</el-tooltip>
@@ -1659,7 +1798,7 @@ onBeforeUnmount(() => {
 					</div>
 				</el-form>
 			</section>
-			<el-scrollbar v-else class="notes-scroll">
+			<el-scrollbar v-else class="notes-scroll" tabindex="0" @keydown="onNotesKeydown">
 				<template v-if="section === 'trash'">
 					<div v-for="item in state.trash" :key="item.id" class="trash-card" :class="{ selected: selectedTrash?.id === item.id || lockView?.id === item.id, checked: checkedTrashIds.includes(item.id) }" role="button" tabindex="0" :aria-disabled="trashBatchBusy" @click="!trashBatchBusy && act(() => openTrash(item))" @keydown.enter.self.prevent="!trashBatchBusy && act(() => openTrash(item))" @keydown.space.self.prevent="!trashBatchBusy && act(() => openTrash(item))">
 						<el-checkbox class="trash-item-checkbox" :model-value="checkedTrashIds.includes(item.id)" :disabled="trashBatchBusy" :aria-label="'选择 ' + item.path" @click.stop @change="(checked) => selectTrash(item.id, checked)" />
@@ -1686,18 +1825,26 @@ onBeforeUnmount(() => {
 					</div>
 				</template>
 				<template v-else>
-					<button v-for="note in notes" :key="note.path" class="note-card" :class="{ selected: (lockView?.path || selected?.path) === note.path, }" @click="act(() => openNote(note))" @contextmenu="openContextMenu($event, 'note', note.path)">
+					<div v-for="note in notes" :key="note.path" class="note-card" :class="{ selected: (lockView?.path || selected?.path) === note.path, 'keyboard-active': activeNoteIndex === notes.indexOf(note) }" role="button" tabindex="0" :data-path="note.path" @click="act(() => openNote(note))" @focus="activeNoteIndex = notes.indexOf(note)" @contextmenu="openContextMenu($event, 'note', note.path)">
 						<div class="note-card-heading">
 							<span class="markdown-file-icon" aria-hidden="true">M</span>
 							<strong :title="noteName(note.path)">{{ noteName(note.path) }}</strong>
 							<el-icon v-if="note.protected" :title="note.locked ? '已锁定，点击输入密码' : '已解锁'"><Lock /></el-icon>
 							<el-icon v-if="state.favorites.includes(note.path)" class="star-icon"><StarFilled /></el-icon>
+							<el-dropdown trigger="click" class="note-card-more-dropdown" @command="(command) => noteCardCommand(note, command)">
+								<el-button class="note-card-more" text :icon="MoreFilled" aria-label="笔记操作" @click.stop @mousedown.stop />
+								<template #dropdown>
+									<el-dropdown-menu>
+										<el-dropdown-item v-for="item in noteMenuItems(note)" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided" :class="{ 'folder-menu-danger': item.danger, 'note-favorite-menu-active': item.favorited }">{{ item.label }}</el-dropdown-item>
+									</el-dropdown-menu>
+								</template>
+							</el-dropdown>
 						</div>
 						<div v-if="showListDates" class="note-card-footer">
 							<span>{{ new Date(note.modified).toLocaleDateString() }}</span>
 							<span v-if="note.path.includes('/')">{{ note.path.slice(0, note.path.lastIndexOf("/")) }}</span>
 						</div>
-					</button>
+					</div>
 				</template>
 				<el-empty v-if="!(section === 'trash' ? state.trash.length : notes.length)" :image-size="75" :description="query ? '没有找到匹配的笔记' : '没有笔记'">
 					<el-button v-if="section === 'all' && !query" type="primary" plain :icon="Plus" @click="newItem('note')">新建笔记</el-button>
@@ -1734,9 +1881,6 @@ onBeforeUnmount(() => {
 							<el-button text :icon="Operation" aria-label="目录" :aria-pressed="outlineOpen" @click="outlineOpen = !outlineOpen" />
 						</el-tooltip>
 						<el-button text :icon="mode === 'edit' ? View : EditPen" :aria-label="mode === 'edit' ? '预览' : '编辑'" @click="togglePreview"><span class="editor-action-label">{{ mode === "edit" ? "预览" : "编辑" }}</span></el-button>
-						<el-tooltip v-if="!isMobile" content="历史版本">
-							<el-button text :icon="Clock" aria-label="历史版本" @click="act(openHistory)" />
-						</el-tooltip>
 						<el-button v-if="!isMobile" :icon="Share" :disabled="selected.protected" :title="selected.protected ? '加锁内容不能分享' : '分享笔记'" @click="openShare"><span class="editor-action-label">分享</span></el-button>
 						<el-dropdown trigger="click" @command="(cmd) => resourceCommand(cmd, selected.path)">
 							<el-button text :icon="MoreFilled" aria-label="笔记操作" />
@@ -1809,16 +1953,22 @@ onBeforeUnmount(() => {
 		</main>
 	</div>
 	<ContextMenu v-if="contextMenu" :key="contextMenu.id" :x="contextMenu.x" :y="contextMenu.y" :items="contextItems" @select="contextCommand" @close="contextMenu = null" />
-	<el-dialog v-model="itemDialog" :title="itemForm.from ? '重命名与移动' : itemForm.kind === 'note' ? '新建笔记' : '新建文件夹'" width="460px" :close-on-click-modal="!itemBusy">
+	<el-dialog v-model="itemDialog" :title="itemForm.mode === 'rename' ? '重命名' : itemForm.mode === 'move' ? '移动到' : itemForm.kind === 'note' ? '新建笔记' : '新建文件夹'" width="460px" :close-on-click-modal="!itemBusy">
 		<el-form @keydown="submitFormOnEnter" id="note-item-form" label-position="top" :disabled="itemBusy" @submit.prevent="submitItem">
-			<el-form-item :label="itemForm.kind === 'note' ? '笔记名称' : '文件夹名称'">
+			<el-form-item v-if="itemForm.mode === 'move'" label="名称">
+				<span class="item-readonly-text">{{ itemForm.name }}</span>
+			</el-form-item>
+			<el-form-item v-else :label="itemForm.kind === 'note' ? '笔记名称' : '文件夹名称'">
 				<el-input v-model="itemForm.name" placeholder="请输入名称" autofocus>
 					<template #suffix>
 						<span v-if="itemForm.kind === 'note'">.md</span>
 					</template>
 				</el-input>
 			</el-form-item>
-			<el-form-item label="保存位置">
+			<el-form-item v-if="itemForm.mode === 'rename'" label="保存位置">
+				<span class="item-readonly-text">{{ itemForm.parent || "根目录" }}</span>
+			</el-form-item>
+			<el-form-item v-else label="保存位置">
 				<el-select v-model="itemForm.parent" :empty-values="[null, undefined]" style="width: 100%">
 					<el-option label="根目录" value="" />
 					<el-option v-for="f in destinations" :key="f.path" :label="f.path" :value="f.path" />
@@ -1828,8 +1978,27 @@ onBeforeUnmount(() => {
 		<el-alert v-if="error" :title="error" type="error" :closable="false" />
 		<template #footer>
 			<el-button @click="itemDialog = false">取消</el-button>
-			<el-button type="primary" :loading="itemBusy" native-type="submit" form="note-item-form">{{ itemForm.from ? "保存更改" : "创建" }}</el-button>
+			<el-button type="primary" :loading="itemBusy" native-type="submit" form="note-item-form">{{ itemForm.mode === "create" ? "创建" : itemForm.mode === "move" ? "移动" : "保存" }}</el-button>
 		</template>
+	</el-dialog>
+	<el-dialog v-model="exportDialog" title="导出为" width="420px" :close-on-click-modal="!exportBusy" :close-on-press-escape="!exportBusy" :show-close="!exportBusy">
+		<div class="export-options">
+			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('markdown')">
+				<el-icon class="export-option-icon"><Document /></el-icon>
+				<span class="export-option-text"><strong>Markdown</strong><span>保留原始 Markdown 文本，便于继续编辑</span></span>
+				<el-icon v-if="exportBusy && exportTarget === 'markdown'" class="is-loading export-option-spinner"><Loading /></el-icon>
+			</button>
+			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('pdf')">
+				<el-icon class="export-option-icon"><Printer /></el-icon>
+				<span class="export-option-text"><strong>PDF</strong><span>保留排版样式，适合打印与分享</span></span>
+				<el-icon v-if="exportBusy && exportTarget === 'pdf'" class="is-loading export-option-spinner"><Loading /></el-icon>
+			</button>
+			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('word')">
+				<el-icon class="export-option-icon"><DocumentCopy /></el-icon>
+				<span class="export-option-text"><strong>Word</strong><span>生成可继续编辑的 .docx 文档</span></span>
+				<el-icon v-if="exportBusy && exportTarget === 'word'" class="is-loading export-option-spinner"><Loading /></el-icon>
+			</button>
+		</div>
 	</el-dialog>
 	<el-dialog v-model="attachmentDialog" title="笔记附件" width="640px" :close-on-click-modal="!uploading">
 		<el-upload drag multiple :http-request="uploadRequest" :show-file-list="false" :disabled="uploading">
@@ -1971,24 +2140,48 @@ onBeforeUnmount(() => {
 		</template>
 	</el-dialog>
 	<TypographySettings v-model="typographyDialog" :note-path="selected?.path || ''" @applied="typographyRevision++" />
-	<el-dialog v-model="historyDialog" title="正文版本" top="6vh" width="900px" class="history-dialog">
-		<div class="history-caption">
-			<span>保留最近 50 份正文，自动记录最多每分钟一次。</span>
-			<el-button @click="act(snapshotVersion)" :disabled="historyBusy">记录当前正文</el-button>
+	<el-dialog v-model="historyDialog" fullscreen :show-close="false" class="history-fullscreen">
+		<template #header>
+			<div class="history-header">
+				<el-button text class="history-back" @click="historyDialog = false">
+					<el-icon><ArrowLeft /></el-icon>
+					历史记录
+				</el-button>
+				<div class="history-header-actions">
+					<el-button :disabled="historyBusy" @click="act(snapshotVersion)">保存为版本</el-button>
+					<el-button type="primary" :disabled="!historyPreview || historyBusy" @click="act(restoreVersion)">恢复此记录</el-button>
+				</div>
+			</div>
+		</template>
+		<div class="history-toolbar">
+			<div class="history-toolbar-filters">
+				<el-segmented v-model="historyTab" :options="historyTabs" />
+				<el-checkbox v-if="historyTab === 'all'" disabled title="当前版本均为本地记录">仅显示已发布的历史记录</el-checkbox>
+			</div>
+			<div class="history-toolbar-actions">
+				<el-select :model-value="historyPreview?.id" placeholder="选择版本时间" style="width: 220px" @change="selectHistoryVersion">
+					<el-option v-for="version in historyFiltered" :key="version.id" :label="new Date(version.created).toLocaleString()" :value="version.id" />
+				</el-select>
+				<el-tooltip content="暂不支持版本对比">
+					<span><el-button disabled>对比</el-button></span>
+				</el-tooltip>
+			</div>
 		</div>
 		<div class="history-layout">
 			<div class="history-list">
-				<el-empty v-if="!history.length" description="暂无历史版本" :image-size="60" />
-				<button v-for="version in history" :key="version.id" class="version-item" :class="{ active: historyPreview?.id === version.id }" @click="act(() => previewVersion(version))"><strong>{{ new Date(version.created).toLocaleString() }}</strong> <span>{{ version.reason }} · {{ version.characters }} 字符</span></button>
+				<el-empty v-if="!historyFiltered.length" :description="historyTab === 'local' ? '本地缓存仅在浏览器端暂存，暂无可用记录' : '暂无历史版本'" :image-size="60" />
+				<button v-for="version in historyFiltered" :key="version.id" class="version-item" :class="{ active: historyPreview?.id === version.id }" @click="act(() => previewVersion(version))">
+					<div class="version-item-heading">
+						<strong>{{ new Date(version.created).toLocaleString() }}</strong>
+						<el-tag v-if="isLocalVersion(version)" size="small" type="info" effect="plain">离线缓存备份</el-tag>
+					</div>
+					<span>{{ versionAuthor(version) }} · {{ version.characters }} 字符</span>
+				</button>
 			</div>
 			<div class="history-content" v-loading="historyBusy">
 				<MarkdownPreview v-if="historyPreview" :theme="editorTheme" editor-id="history-preview" :model-value="historyPreview.content" />
 				<el-empty v-else description="选择版本查看正文" :image-size="80" />
 			</div>
 		</div>
-		<template #footer>
-			<el-button @click="historyDialog = false">关闭</el-button>
-			<el-button type="primary" :disabled="!historyPreview || historyBusy" @click="act(restoreVersion)">恢复此版本</el-button>
-		</template>
 	</el-dialog>
 </template>

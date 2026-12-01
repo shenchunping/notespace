@@ -5,14 +5,14 @@ import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
 import { commandsCtx, editorViewCtx } from "@milkdown/kit/core";
 import { $prose, insert, replaceAll } from "@milkdown/kit/utils";
-import { blockquoteSchema, clearTextInCurrentBlockCommand, codeBlockSchema, headingSchema, paragraphSchema, setBlockTypeCommand, wrapInBlockTypeCommand } from "@milkdown/kit/preset/commonmark";
+import { blockquoteSchema, bulletListSchema, clearTextInCurrentBlockCommand, codeBlockSchema, headingSchema, hrSchema, listItemSchema, orderedListSchema, paragraphSchema, setBlockTypeCommand, wrapInBlockTypeCommand } from "@milkdown/kit/preset/commonmark";
 import { columnResizingPlugin } from "@milkdown/kit/preset/gfm";
 import { redoCommand, undoCommand } from "@milkdown/kit/plugin/history";
 import { DOMParser as ProseDOMParser, Fragment, Slice } from "@milkdown/kit/prose/model";
 import { NodeSelection, Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { CellSelection } from "@milkdown/kit/prose/tables";
-import { Aim, Back, Bottom, Brush, ChatLineSquare, Connection, CopyDocument, DArrowLeft, DArrowRight, Delete, Document, FullScreen, Plus, Remove, Right, ScaleToOriginal, Top } from "@element-plus/icons-vue";
+import { Aim, Back, Bottom, Brush, Connection, CopyDocument, DArrowLeft, DArrowRight, Delete, Document, FullScreen, Plus, Remove, Right, ScaleToOriginal, Top } from "@element-plus/icons-vue";
 import { EditorView } from "@codemirror/view";
 import { Compartment } from "@codemirror/state";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -53,12 +53,12 @@ const emit = defineEmits(["update:modelValue", "update:title", "title-commit", "
 
 const headingOptions = [
 	{ label: "正文", level: null },
-	{ label: "一级标题", level: 1 },
-	{ label: "二级标题", level: 2 },
-	{ label: "三级标题", level: 3 },
-	{ label: "四级标题", level: 4 },
-	{ label: "五级标题", level: 5 },
-	{ label: "六级标题", level: 6 },
+	{ label: "标题1", level: 1 },
+	{ label: "标题2", level: 2 },
+	{ label: "标题3", level: 3 },
+	{ label: "标题4", level: 4 },
+	{ label: "标题5", level: 5 },
+	{ label: "标题6", level: 6 },
 ];
 
 const statusOptions = [
@@ -128,6 +128,7 @@ let disposed = false;
 let ready = false;
 let slashMenuObserver = null;
 let menuWaitObserver = null;
+let topBarObserver = null;
 let slashMenuPositionRaf = null;
 let activeImagePos = null;
 let imageResize = null;
@@ -1932,12 +1933,12 @@ function blockEditConfig() {
 		textGroup: {
 			label: "文本",
 			text: { label: "正文 /p" },
-			h1: { label: "一级标题 /h1" },
-			h2: { label: "二级标题 /h2" },
-			h3: { label: "三级标题 /h3" },
-			h4: { label: "四级标题 /h4" },
-			h5: { label: "五级标题 /h5" },
-			h6: { label: "六级标题 /h6" },
+			h1: { label: "标题1 /h1" },
+			h2: { label: "标题2 /h2" },
+			h3: { label: "标题3 /h3" },
+			h4: { label: "标题4 /h4" },
+			h5: { label: "标题5 /h5" },
+			h6: { label: "标题6 /h6" },
 			quote: { label: "引用 /quote" },
 			divider: { label: "分割线 /hr" },
 		},
@@ -2217,7 +2218,49 @@ function exitCodeFullscreen() {
 	});
 }
 
+function blockTypeShortcutLevel(event) {
+	const codeMatch = /^(?:Digit|Numpad)([0-6])$/.exec(event.code || "");
+	if (codeMatch) return codeMatch[1] === "0" ? null : Number(codeMatch[1]);
+	// macOS 上按住 Option 后 event.key 会变成特殊字符，用 event.code 兜底后仍保留 key 匹配
+	if (!/^[0-6]$/.test(event.key)) return undefined;
+	return event.key === "0" ? null : Number(event.key);
+}
+
+// ⌥⌘0–6 / Ctrl+Alt+0–6：在当前段落或标题之间切换块类型
+function handleBlockTypeShortcut(event) {
+	if (!event.altKey || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.isComposing) return false;
+	const level = blockTypeShortcutLevel(event);
+	if (level === undefined) return false;
+	if (!crepe || !ready || disposed || !editorView) return false;
+	const target = event.target;
+	if (target instanceof HTMLElement) {
+		// 输入框、文本域、代码编辑器内不拦截组合键，避免影响画布/绘图卡片的文本输入
+		if (target.closest("input, textarea, select, .cm-editor, .cm-content")) return false;
+		if (!rootEl.value?.contains(target)) return false;
+	}
+	let handled = false;
+	crepe.editor.action((ctx) => {
+		const view = ctx.get(editorViewCtx);
+		const { $from } = view.state.selection;
+		if ($from.depth < 1 || !["paragraph", "heading"].includes($from.parent.type.name)) return;
+		const pos = $from.before(1);
+		view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(pos + 1), 1)));
+		const commands = ctx.get(commandsCtx);
+		if (level == null) {
+			commands.call(setBlockTypeCommand.key, { nodeType: paragraphSchema.type(ctx) });
+		} else {
+			commands.call(setBlockTypeCommand.key, { nodeType: headingSchema.type(ctx), attrs: { level } });
+		}
+		handled = true;
+	});
+	if (!handled) return false;
+	event.preventDefault();
+	editorView.focus();
+	return true;
+}
+
 function handleWindowKeydown(event) {
+	if (handleBlockTypeShortcut(event)) return;
 	if (event.key !== "Escape") return;
 	if (imageLightbox.value) {
 		closeImageLightbox();
@@ -2339,13 +2382,18 @@ function buildBlockMenuItems(block) {
 	const doc = editorView.state.doc;
 	const isConvertible = block.node.type.name === "paragraph" || block.node.type.name === "heading";
 	const index = topLevelIndexAt(doc, block.pos);
-	const items = headingOptions.map((option) => ({
+	const convertChildren = headingOptions.map((option) => ({
 		command: option.level ? `heading-${option.level}` : "paragraph",
 		label: option.label,
-		icon: Document,
 		disabled: !isConvertible,
 	}));
-	items.push({ command: "quote", label: "引用", icon: ChatLineSquare, disabled: !isConvertible });
+	convertChildren.push({ command: "quote", label: "引用", disabled: !isConvertible });
+	convertChildren.push({ command: "bullet-list", label: "无序列表", disabled: !isConvertible });
+	convertChildren.push({ command: "ordered-list", label: "有序列表", disabled: !isConvertible });
+	convertChildren.push({ command: "task-list", label: "任务列表", disabled: !isConvertible });
+	convertChildren.push({ command: "code-block", label: "代码块", disabled: !isConvertible });
+	convertChildren.push({ command: "divider", label: "分割线" });
+	const items = [{ command: "convert", label: "转为", icon: Document, children: convertChildren }];
 	items.push({ command: "copy-block", label: "复制块", icon: CopyDocument, divided: true });
 	items.push({ command: "move-up", label: "上移", icon: Top, disabled: index <= 0 });
 	items.push({ command: "move-down", label: "下移", icon: Bottom, disabled: index < 0 || index >= doc.childCount - 1 });
@@ -2420,13 +2468,52 @@ function handleBlockMenuSelect(command) {
 			view.focus();
 			return;
 		}
+		if (command === "divider") {
+			// 分割线对任意块可用；仅当原块位于文档末尾时补一个空段落，保证始终有可输入块
+			const hr = hrSchema.type(ctx).create();
+			const isLast = pos + node.nodeSize >= state.doc.content.size;
+			const replacement = isLast ? Fragment.fromArray([hr, paragraphSchema.type(ctx).create()]) : Fragment.from(hr);
+			const tr = state.tr.replaceWith(pos, pos + node.nodeSize, replacement);
+			tr.setSelection(TextSelection.near(tr.doc.resolve(pos + hr.nodeSize + (isLast ? 1 : 0)), 1));
+			view.dispatch(tr.scrollIntoView());
+			view.focus();
+			return;
+		}
 		if (!isConvertCommand(command) || !["paragraph", "heading"].includes(node.type.name)) return;
 		view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(pos + 1), 1)));
 		const commands = ctx.get(commandsCtx);
+		const wrapInList = (listType) => {
+			// 列表项只接受段落，标题先降级为正文再包裹，避免 findWrapping 失败
+			if (node.type.name === "heading") commands.call(setBlockTypeCommand.key, { nodeType: paragraphSchema.type(ctx) });
+			commands.call(wrapInBlockTypeCommand.key, { nodeType: listType });
+		};
 		if (command === "paragraph") {
 			commands.call(setBlockTypeCommand.key, { nodeType: paragraphSchema.type(ctx) });
 		} else if (command === "quote") {
 			commands.call(wrapInBlockTypeCommand.key, { nodeType: blockquoteSchema.type(ctx) });
+		} else if (command === "code-block") {
+			commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx), attrs: { language: "" } });
+		} else if (command === "bullet-list" || command === "ordered-list") {
+			wrapInList((command === "bullet-list" ? bulletListSchema : orderedListSchema).type(ctx));
+		} else if (command === "task-list") {
+			wrapInList(bulletListSchema.type(ctx));
+			const nextState = view.state;
+			const listItemType = listItemSchema.type(ctx);
+			const { $from } = nextState.selection;
+			let itemPos = null;
+			for (let depth = $from.depth; depth > 0; depth -= 1) {
+				if ($from.node(depth).type === listItemType) {
+					itemPos = $from.before(depth);
+					break;
+				}
+			}
+			if (itemPos != null) {
+				const item = nextState.doc.nodeAt(itemPos);
+				// 仅 GFM 的 list_item 带 checked 属性，缺失时保持普通无序列表
+				if (item && Object.prototype.hasOwnProperty.call(item.type.attrs, "checked")) {
+					view.dispatch(nextState.tr.setNodeMarkup(itemPos, undefined, { ...item.attrs, checked: false }));
+				}
+			}
 		} else {
 			commands.call(setBlockTypeCommand.key, { nodeType: headingSchema.type(ctx), attrs: { level: Number(command.slice("heading-".length)) } });
 		}
@@ -2435,7 +2522,7 @@ function handleBlockMenuSelect(command) {
 }
 
 function isConvertCommand(command) {
-	return command === "paragraph" || command === "quote" || command.startsWith("heading-");
+	return command === "paragraph" || command === "quote" || command === "code-block" || command === "bullet-list" || command === "ordered-list" || command === "task-list" || command === "divider" || command.startsWith("heading-");
 }
 
 function tableHeaderMode(info) {
@@ -2882,6 +2969,97 @@ function setupSlashMenuLayout() {
 	menuWaitObserver.observe(document.body, { childList: true, subtree: true });
 }
 
+function blockTypeShortcutHint(index) {
+	const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+	return mac ? `⌥⌘${index}` : `Ctrl+Alt+${index}`;
+}
+
+// Crepe 固定了分组顺序（块类型 → 行内格式 → 列表 → 插入 → 代码块 → 更多），
+// 这里用 flex order 调成「块类型/撤销 → 行内格式 → 插入 → 代码块 → 列表 → 更多」，保持 DOM 不变。
+function layoutTopBarGroups() {
+	const inner = rootEl.value?.querySelector(".milkdown-top-bar .top-bar-inner");
+	if (!inner) return;
+	const groups = [];
+	let current = null;
+	[...inner.children].forEach((el) => {
+		if (el.classList.contains("top-bar-divider")) {
+			current = { divider: el, items: [] };
+			groups.push(current);
+			return;
+		}
+		if (!current) {
+			current = { divider: null, items: [] };
+			groups.push(current);
+		}
+		current.items.push(el);
+	});
+	if (groups.length < 3) return;
+	const orderMap = [1, 2, 5, 3, 4, 6];
+	groups.forEach((group, index) => {
+		const order = String(orderMap[index] ?? index + 1);
+		if (group.divider) group.divider.style.order = order;
+		group.items.forEach((el) => { el.style.order = order; });
+	});
+}
+
+// 块类型下拉项的快捷键提示（⌥⌘0–6 / Ctrl+Alt+0–6），顺带给触发按钮补 title。
+function decorateBlockTypeShortcuts() {
+	const topBar = rootEl.value?.querySelector(".milkdown-top-bar");
+	if (!topBar) return;
+	topBar.querySelectorAll(".top-bar-heading-option").forEach((option, index) => {
+		const hint = blockTypeShortcutHint(index);
+		let span = option.querySelector(".ns-block-shortcut");
+		if (!span) {
+			span = document.createElement("span");
+			span.className = "ns-block-shortcut";
+			span.textContent = hint;
+			option.appendChild(span);
+		} else if (span.textContent !== hint) {
+			span.textContent = hint;
+		}
+		const label = headingOptions[index]?.label ?? "";
+		const title = `${label}（${hint}）`;
+		if (option.getAttribute("title") !== title) option.setAttribute("title", title);
+	});
+	const trigger = topBar.querySelector(".top-bar-heading-button");
+	if (!trigger) return;
+	const label = trigger.querySelector(".top-bar-heading-label")?.textContent?.trim() || headingOptions[0].label;
+	const index = Math.max(0, headingOptions.findIndex((option) => option.label === label));
+	const title = `${label}（${blockTypeShortcutHint(index)}）`;
+	if (trigger.getAttribute("title") !== title) trigger.setAttribute("title", title);
+}
+
+// 工具栏改为横向滚动容器后，绝对定位的下拉会被裁掉，这里按按钮位置改成 fixed 定位。
+function placeTopBarDropdown() {
+	const topBar = rootEl.value?.querySelector(".milkdown-top-bar");
+	const dropdown = topBar?.querySelector(".top-bar-heading-dropdown");
+	const trigger = topBar?.querySelector(".top-bar-heading-button");
+	if (!dropdown || !trigger) return;
+	const rect = trigger.getBoundingClientRect();
+	const width = dropdown.offsetWidth;
+	const height = dropdown.offsetHeight;
+	let left = rect.left;
+	if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8;
+	let top = rect.bottom + 2;
+	if (top + height > window.innerHeight - 8) top = rect.top - height - 2;
+	dropdown.style.position = "fixed";
+	dropdown.style.left = `${Math.max(8, left)}px`;
+	dropdown.style.top = `${Math.max(8, top)}px`;
+}
+
+function setupTopBarLayout() {
+	const topBar = rootEl.value?.querySelector(".milkdown-top-bar");
+	if (!topBar) return;
+	const refresh = () => {
+		layoutTopBarGroups();
+		decorateBlockTypeShortcuts();
+		placeTopBarDropdown();
+	};
+	refresh();
+	topBarObserver = new MutationObserver(refresh);
+	topBarObserver.observe(topBar, { childList: true, subtree: true, characterData: true });
+}
+
 onMounted(async () => {
 	await nextTick();
 	if (disposed || !rootEl.value) return;
@@ -3034,6 +3212,7 @@ onMounted(async () => {
 	if (editorView) syncTableDom(editorView);
 	scheduleTableToolbarUpdate();
 	setupSlashMenuLayout();
+	setupTopBarLayout();
 	decorateCodeBlocks();
 	if (editorView) {
 		diagramToolsObserver = new MutationObserver(scheduleDecorateCodeBlocks);
@@ -3080,6 +3259,8 @@ onBeforeUnmount(() => {
 	imageLightbox.value = "";
 	menuWaitObserver?.disconnect();
 	menuWaitObserver = null;
+	topBarObserver?.disconnect();
+	topBarObserver = null;
 	slashMenuObserver?.disconnect();
 	slashMenuObserver = null;
 	if (slashMenuPositionRaf != null) cancelAnimationFrame(slashMenuPositionRaf);
@@ -4471,5 +4652,31 @@ html.dark .wysiwyg-editor :deep(.ns-canvas-card-empty) {
 }
 html.dark .wysiwyg-editor :deep(.ns-canvas-card-error) {
 	color: #f08c8c;
+}
+/* 顶部格式工具栏：单行不换行，窄窗口横向滚动；块类型下拉补快捷键提示 */
+.wysiwyg-editor :deep(.milkdown .milkdown-top-bar) {
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: thin;
+}
+.wysiwyg-editor :deep(.milkdown .milkdown-top-bar::-webkit-scrollbar) {
+	height: 4px;
+}
+.wysiwyg-editor :deep(.milkdown .milkdown-top-bar::-webkit-scrollbar-thumb) {
+	border-radius: 2px;
+	background: var(--el-border-color, #d8e0da);
+}
+.wysiwyg-editor :deep(.milkdown .milkdown-top-bar .top-bar-inner) {
+	flex-wrap: nowrap;
+	width: auto;
+	min-width: max-content;
+}
+.wysiwyg-editor :deep(.ns-block-shortcut) {
+	margin-left: auto;
+	padding-left: 24px;
+	color: var(--el-text-color-secondary, #8b9a90);
+	font-size: 11px;
+	line-height: 20px;
 }
 </style>

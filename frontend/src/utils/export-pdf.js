@@ -6,17 +6,17 @@
  *   3. 触发 window.print()，浏览器将显示打印对话框，用户选择「保存为 PDF」
  *   4. 打印对话框关闭后清理临时 DOM
  */
-export function exportPreviewToPdf({ title = "", updatedAt = "", wordCount = 0, todoStats = null } = {}) {
+export async function exportPreviewToPdf({ title = "", updatedAt = "", wordCount = 0, todoStats = null } = {}) {
 	// 找到预览区域中的 md-editor-preview 元素
 	const previewDoc = document.querySelector(".preview-doc");
 	if (!previewDoc) {
 		// 如果当前在编辑态，退而求其次找 history-preview / trash-preview 中的预览
 		const fallback = document.querySelector(".md-editor-preview");
 		if (!fallback) {
-			alert("请先切换到预览模式再导出 PDF");
-			return false;
+			return { ok: false, error: "请先切换到预览模式再导出 PDF" };
 		}
-		return doPrint({ title, updatedAt, wordCount, todoStats, previewElement: fallback, titleFromContainer: null, metaFromContainer: null });
+		doPrint({ title, updatedAt, wordCount, todoStats, previewElement: fallback, titleFromContainer: null, metaFromContainer: null });
+		return { ok: true };
 	}
 
 	const titleEl = previewDoc.querySelector(".editor-title-display");
@@ -24,11 +24,10 @@ export function exportPreviewToPdf({ title = "", updatedAt = "", wordCount = 0, 
 	const previewEl = previewDoc.querySelector(".md-editor-preview");
 
 	if (!previewEl) {
-		alert("预览内容尚未渲染完成，请稍后再试");
-		return false;
+		return { ok: false, error: "预览内容尚未渲染完成，请稍后再试" };
 	}
 
-	return doPrint({
+	doPrint({
 		title: title || (titleEl?.textContent || "").trim(),
 		updatedAt,
 		wordCount,
@@ -37,6 +36,7 @@ export function exportPreviewToPdf({ title = "", updatedAt = "", wordCount = 0, 
 		titleFromContainer: null,
 		metaFromContainer: null,
 	});
+	return { ok: true };
 }
 
 function doPrint({ title, updatedAt, wordCount, todoStats, previewElement }) {

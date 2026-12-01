@@ -19,8 +19,7 @@ export async function exportPreviewToWord({ title = "", updatedAt = "", wordCoun
 		previewEl = document.querySelector(".md-editor-preview");
 	}
 	if (!previewEl) {
-		alert("请先切换到预览模式再导出 Word");
-		return false;
+		return { ok: false, error: "请先切换到预览模式再导出 Word" };
 	}
 
 	try {
@@ -65,11 +64,10 @@ export async function exportPreviewToWord({ title = "", updatedAt = "", wordCoun
 		link.download = `${title?.trim() || "未保存笔记"}.docx`;
 		link.click();
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
-		return true;
+		return { ok: true };
 	} catch (error) {
 		console.error("导出 Word 失败：", error);
-		alert(`导出失败：${error?.message || error || "未知错误"}`);
-		return false;
+		return { ok: false, error: error?.message || String(error) };
 	}
 }
 
@@ -563,7 +561,7 @@ function getImageSize(src) {
 
 /* ========== SVG → PNG ========== */
 
-// 从 SVG 字符串解析 intrinsic 尺寸：优先 viewBox，再 width/height 属性
+// 从 SVG 字符串解析 intrinsic 尺寸：viewBox 为权威坐标空间，width/height 属性仅在缺 viewBox 时补全
 function resolveSvgIntrinsicSizeFromString(svgString) {
 	let width = 0;
 	let height = 0;
@@ -571,13 +569,14 @@ function resolveSvgIntrinsicSizeFromString(svgString) {
 		const m = svgString.match(new RegExp(`\\b${name}=["']([^"']+)["']`, "i"));
 		return m ? m[1] : "";
 	};
-	// 1. viewBox
+	// 1. viewBox：存在即作为内禀尺寸（真实坐标空间）
 	const vb = getAttr("viewBox");
 	if (vb) {
 		const parts = vb.trim().split(/[\s,]+/).map(Number);
 		if (parts.length === 4) { width = parts[2]; height = parts[3]; }
 	}
-	// 2. width/height 属性
+	// 2. width/height 属性：仅在 viewBox 缺失时补全，不得覆盖 viewBox。
+	//    （mermaid 等会输出 width="100%" / height="<不可靠小值>"，覆盖后会把图形压成薄条。）
 	const parseLen = (val) => {
 		if (!val) return 0;
 		if (val.endsWith("%")) return 0; // 百分比视为无效
@@ -586,8 +585,8 @@ function resolveSvgIntrinsicSizeFromString(svgString) {
 	};
 	const wAttr = parseLen(getAttr("width"));
 	const hAttr = parseLen(getAttr("height"));
-	if (wAttr > 0) width = wAttr;
-	if (hAttr > 0) height = hAttr;
+	if (!width && wAttr > 0) width = wAttr;
+	if (!height && hAttr > 0) height = hAttr;
 
 	width = Math.max(1, Math.round(width || 600));
 	height = Math.max(1, Math.round(height || 400));
@@ -619,8 +618,9 @@ function resolveSvgIntrinsicSizeFromElement(svgEl) {
 	};
 	const wAttr = parseLen(svgEl.getAttribute("width") || svgEl.getAttributeNS?.(svgNS, "width"));
 	const hAttr = parseLen(svgEl.getAttribute("height") || svgEl.getAttributeNS?.(svgNS, "height"));
-	if (wAttr > 0) width = wAttr;
-	if (hAttr > 0) height = hAttr;
+	// 与字符串版一致：viewBox 优先，属性仅补全缺失值
+	if (!width && wAttr > 0) width = wAttr;
+	if (!height && hAttr > 0) height = hAttr;
 	if (!width || !height) {
 		const bbox = svgEl.getBoundingClientRect();
 		if (!width) width = Math.round(bbox.width || 600);
