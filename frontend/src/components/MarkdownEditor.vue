@@ -23,7 +23,7 @@ import TableToolbar from "./TableToolbar.vue";
 import CanvasEditor from "./canvas/CanvasEditor.vue";
 import { ALERT_TYPE_PATTERN, COLLAPSE_MARKER, customSlashItems } from "../utils/editor-extensions.js";
 import { CANVAS_LANGUAGES, canvasLabelOf, canvasLanguageOf, isCanvasLanguage, resolveCanvasKind } from "../utils/canvas/constants.js";
-import { checkCanvasLimits, decodeCanvasDocument, encodeCanvasDocument } from "../utils/canvas/codec.js";
+import { checkCanvasLimits, decodeCanvasDocument, encodeCanvasDocument, hashCanvasSource } from "../utils/canvas/codec.js";
 import { canvasTemplates } from "../utils/canvas/templates.js";
 import { renderCanvasSvg } from "../utils/canvas/render.js";
 import { editorIconMarkup } from "../utils/editor-icons.js";
@@ -424,6 +424,14 @@ const diagramCardPlugin = $prose(
 const previewSequences = new WeakMap();
 const previewTimers = new WeakMap();
 
+// 画板预览按「类型 + 源码哈希 + 深浅色」缓存。Crepe 代码块懒渲染：屏外只放占位符，
+// 滚入视口才初始化并渲染，滚出 5 秒后又销毁预览。命中缓存可跳过 decode + renderCanvasSvg，
+// 避免快速往返滚动时反复同步重渲染阻塞主线程（表现为空白、卡顿、源码闪现）。
+const canvasPreviewCache = new Map();
+const canvasRenderTimers = new WeakMap();
+const canvasRenderSeqs = new WeakMap();
+const CANVAS_PREVIEW_CACHE_LIMIT = 240;
+
 // 画布卡片与文本绘图同构：仅通过装饰区分，内容仍是围栏代码块。
 const canvasCardPlugin = $prose(
 	() =>
@@ -452,7 +460,11 @@ function isCanvasDocEmpty(kind, doc) {
 	return !(doc.nodes || []).length;
 }
 
-function canvasCardPreviewHtml(kind, source) {
+function canvasPreviewCacheKey(kind, source) {
+	return `${kind}|${hashCanvasSource(String(source || ""))}|${isDark.value ? 1 : 0}`;
+}
+
+function renderCanvasCardPreviewHtml(kind, source) {
 	const label = canvasLabelOf(kind);
 	const decoded = decodeCanvasDocument(kind, String(source || "").trim());
 	if (!decoded.ok) {
@@ -469,9 +481,41 @@ function canvasCardPreviewHtml(kind, source) {
 	}
 }
 
-// 画布卡片同步渲染，不进入文本绘图的异步队列。
+function canvasCardPreviewHtml(kind, source) {
+	const key = canvasPreviewCacheKey(kind, source);
+	const cached = canvasPreviewCache.get(key);
+	if (cached !== undefined) return cached;
+	const html = renderCanvasCardPreviewHtml(kind, source);
+	canvasPreviewCache.set(key, html);
+	if (canvasPreviewCache.size > CANVAS_PREVIEW_CACHE_LIMIT) {
+		const oldest = canvasPreviewCache.keys().next().value;
+		canvasPreviewCache.delete(oldest);
+	}
+	return html;
+}
+
+// 命中缓存立即应用；未命中先给轻量占位，把耗时渲染推迟到空闲时段，
+// 避免 IntersectionObserver 滚入回调（滚动帧）内同步渲染造成卡顿/空白。
 function renderCanvasCardPreview(kind, content, applyPreview) {
-	applyPreview(canvasCardPreviewHtml(kind, content));
+	const key = canvasPreviewCacheKey(kind, content);
+	if (canvasPreviewCache.has(key)) {
+		applyPreview(canvasPreviewCache.get(key));
+		return;
+	}
+	const seq = (canvasRenderSeqs.get(applyPreview) || 0) + 1;
+	canvasRenderSeqs.set(applyPreview, seq);
+	applyPreview('<div class="ns-canvas-card-loading">正在渲染画板…</div>');
+	const run = () => {
+		if (canvasRenderSeqs.get(applyPreview) !== seq) return;
+		const html = canvasCardPreviewHtml(kind, content);
+		if (canvasRenderSeqs.get(applyPreview) !== seq) return;
+		applyPreview(html);
+	};
+	if (typeof requestIdleCallback === "function") {
+		canvasRenderTimers.set(applyPreview, requestIdleCallback(run, { timeout: 400 }));
+	} else {
+		canvasRenderTimers.set(applyPreview, setTimeout(run, 0));
+	}
 }
 
 function escapePreviewText(value) {
@@ -4634,6 +4678,23 @@ html.dark .ns-image-handle {
 .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card.ns-canvas-show-source > .codemirror-host.hidden) {
 	display: block !important;
 }
+/* 懒渲染占位符默认显示围栏原始文本；对画板卡片隐藏原始 JSON，改用与预览区一致的网格底色，
+   避免卡片销毁重建 / 未初始化时「源码闪现」。 */
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .milkdown-code-block-placeholder) {
+	min-height: 260px;
+	margin: 0;
+	padding: 0;
+	background-color: #fbfcfc;
+	background-image: radial-gradient(#dfe5e1 1px, transparent 1px);
+	background-size: 16px 16px;
+}
+.wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .milkdown-code-block-placeholder > code) {
+	display: none;
+}
+html.dark .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .milkdown-code-block-placeholder) {
+	background-color: #171e23;
+	background-image: radial-gradient(#2c373d 1px, transparent 1px);
+}
 .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel),
 .wysiwyg-editor :deep(.milkdown-code-block.ns-canvas-card > .preview-panel.hidden) {
 	display: flex !important;
@@ -4678,6 +4739,12 @@ html.dark .ns-image-handle {
 	max-height: 520px;
 }
 .wysiwyg-editor :deep(.ns-canvas-card-empty) {
+	padding: 24px 16px;
+	color: var(--el-text-color-secondary, #7f9187);
+	font-size: 13px;
+	text-align: center;
+}
+.wysiwyg-editor :deep(.ns-canvas-card-loading) {
 	padding: 24px 16px;
 	color: var(--el-text-color-secondary, #7f9187);
 	font-size: 13px;
