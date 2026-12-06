@@ -3,10 +3,15 @@
 
 export const YUQUE_CATALOG = [
 	{ tab: "基础图形", ids: ["rect","rounded-rect","circle","triangle","diamond","parallelogram","trapezoid","cross","comment-2","comment","left-bracket","right-bracket","polygon","star","arrow-1","arrow-2","arrow-3","pentagon-arrow","process-arrow","cloud","swimlane-vertical","swimlane-horizontal"] },
+	{ tab: "容器", ids: ["container-box","container-panel"] },
 	{ tab: "流程图", ids: ["process","decision","start-end","subroutine","document","multi-document","manual-input","preparation","data","database","hard-disk","internal-storage","paper-tape","manual-loop","delay","stored-data","merge","connector","or","summing-junction","display","off-page","loop-limit","card","sort","collate","parallel","annotation"] },
 	{ tab: "Smart", ids: ["pyramid","segmented pyramid","stage","architecture"] },
 	{ tab: "UML", ids: ["actor","use-case","package","frame","constraint","note","class","activity-class","simple-class","interface","multiplicity","frequency","activation","entity","control","boundary","deletion","state","object","start","finish","termination-pseudostate","history-pseudostate","choice","activity","send-signal","receive-signal","fork","component","node"] },
+	{ tab: "UML 时序图", ids: ["seq-lifeline","seq-activation","seq-fragment"] },
+	{ tab: "UML 状态图", ids: ["state-initial","state-final","state-box","state-choice"] },
+	{ tab: "数据流图", ids: ["dfd-external","dfd-process","dfd-store"] },
 	{ tab: "ER", ids: ["er-entity","weak-entity","derived-attribute","attribute","multivalued-attribute","relationship","weak-relationship","generalization","total-generalization"] },
+	{ tab: "其他", ids: ["other-note","other-cloud","other-callout"] },
 ];
 
 export const YUQUE_STENCILS = {
@@ -103,4 +108,29 @@ export const YUQUE_STENCILS = {
 	"weak-relationship": { label: "弱关系", group: "ER", w: 120, h: 70, outline: {"type":"polygon","points":[[60,0],[120,35],[60,70],[0,35]],"hidden":false}, thumb: [{"d":"M16.23 10.16L24.02 15.67C24.2 15.8 24.25 16.05 24.12 16.23C24.09 16.27 24.06 16.3 24.02 16.33L16.23 21.84C16.09 21.93 15.91 21.93 15.77 21.84L7.98 16.33C7.8 16.2 7.75 15.95 7.88 15.77C7.91 15.73 7.94 15.7 7.98 15.67L15.77 10.16C15.91 10.07 16.09 10.07 16.23 10.16Z"},{"d":"M16.23 8.16L26.85 15.67C27.03 15.8 27.08 16.05 26.95 16.23C26.92 16.27 26.89 16.3 26.85 16.33L16.23 23.84C16.09 23.93 15.91 23.93 15.77 23.84L5.15 16.33C4.97 16.2 4.92 15.95 5.05 15.77C5.08 15.73 5.11 15.7 5.15 15.67L15.77 8.16C15.91 8.07 16.09 8.07 16.23 8.16Z"}] },
 	"generalization": { label: "概化", group: "ER", w: 66, h: 68, outline: {"type":"path","d":[["M",33,54],["L",1,14],["L",65,14],["L",33,54],["Z"],["M",33,54],["L",33,68],["M",33,0],["L",33,14]],"hidden":false}, thumb: [{"d":"M16.5 22L7 11L26 11L16.5 22ZM16.5 22L16.5 26M16.5 7L16.5 11"}] },
 	"total-generalization": { label: "全部概化", group: "ER", w: 66, h: 68, outline: {"type":"path","d":[["M",33,54],["L",1,14],["L",65,14],["L",33,54],["Z"],["M",33,54],["L",33,68],["M",23,0],["L",23,14],["M",43,0],["L",43,14]],"hidden":false}, thumb: [{"d":"M16.5 22L7 11L26 11L16.5 22ZM11.5 7L11.5 11M20.5 7L20.5 11M16.5 22L16.5 26"}] },
+
+	// ---------- 容器 ----------
+	"container-box": { label: "容器框", group: "container", w: 360, h: 240, outline: {"type":"rect","r":8,"hidden":false}, thumb: [{"d":"M6.4 9L25.6 9C25.82 9 26 9.18 26 9.4L26 22.6C26 22.82 25.82 23 25.6 23L6.4 23C6.18 23 6 22.82 6 22.6L6 9.4C6 9.18 6.18 9 6.4 9Z"}] },
+	"container-panel": { label: "标题面板", group: "container", w: 360, h: 260, outline: {"type":"rect","r":8,"hidden":false}, scene: [[["M",0,44],["L",360,44]]], thumb: [{"d":"M6.4 9L25.6 9C25.82 9 26 9.18 26 9.4L26 22.6C26 22.82 25.82 23 25.6 23L6.4 23C6.18 23 6 22.82 6 22.6L6 9.4C6 9.18 6.18 9 6.4 9Z"},{"d":"M6 13L26 13"}] },
+
+	// ---------- UML 时序图 ----------
+	"seq-lifeline": { label: "生命线", group: "uml-sequence", w: 140, h: 300, outline: {"type":"polygon","points":[[0,0],[140,0],[140,44],[0,44]],"hidden":false}, scene: [[["M",70,44],["L",70,300]]], thumb: [{"d":"M10 8L22 8L22 13L10 13Z"},{"d":"M16 13L16 26"}] },
+	"seq-activation": { label: "激活条", group: "uml-sequence", w: 22, h: 160, outline: {"type":"rect","r":0,"hidden":false}, thumb: [{"d":"M19 6.4L19 25.6C19 25.82 18.82 26 18.6 26L13.4 26C13.18 26 13 25.82 13 25.6L13 6.4C13 6.18 13.18 6 13.4 6L18.6 6C18.82 6 19 6.18 19 6.4Z"}] },
+	"seq-fragment": { label: "组合片段", group: "uml-sequence", w: 500, h: 360, outline: {"type":"rect","r":4,"hidden":false}, scene: [[["M",0,40],["L",160,40]],[["M",160,0],["L",160,40]]], thumb: [{"d":"M6.4 9L25.6 9C25.82 9 26 9.18 26 9.4L26 22.6C26 22.82 25.82 23 25.6 23L6.4 23C6.18 23 6 22.82 6 22.6L6 9.4C6 9.18 6.18 9 6.4 9Z"},{"d":"M6 13L14 13M14 9L14 13"}] },
+
+	// ---------- UML 状态图 ----------
+	"state-initial": { label: "初始状态", group: "uml-state", w: 44, h: 44, outline: {"type":"ellipse","cx":22,"cy":22,"rx":22,"ry":22,"hidden":false}, fills: [[["M",22,0],["C",34.15,0,44,9.85,44,22],["C",44,34.15,34.15,44,22,44],["C",9.85,44,0,34.15,0,22],["C",0,9.85,9.85,0,22,0],["Z"]]], thumb: [{"d":"M9 16a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z","fill":"#595959"}] },
+	"state-final": { label: "结束状态", group: "uml-state", w: 44, h: 44, outline: {"type":"ellipse","cx":22,"cy":22,"rx":22,"ry":22,"hidden":false}, fills: [[["M",22,8],["C",29.73,8,36,14.27,36,22],["C",36,29.73,29.73,36,22,36],["C",14.27,36,8,29.73,8,22],["C",8,14.27,14.27,8,22,8],["Z"]]], thumb: [{"d":"M7 16a9 9 0 1 0 18 0a9 9 0 1 0 -18 0Z"},{"d":"M11 16a5 5 0 1 0 10 0a5 5 0 1 0 -10 0Z","fill":"#595959"}] },
+	"state-box": { label: "状态框", group: "uml-state", w: 120, h: 60, outline: {"type":"rect","r":12,"hidden":false}, thumb: [{"d":"M8 10L24 10C25.1 10 26 10.9 26 12L26 20C26 21.1 25.1 22 24 22L8 22C6.9 22 6 21.1 6 20L6 12C6 10.9 6.9 10 8 10Z"}] },
+	"state-choice": { label: "选择", group: "uml-state", w: 60, h: 60, outline: {"type":"polygon","points":[[30,0],[60,30],[30,60],[0,30]],"hidden":false}, thumb: [{"d":"M16.22 9.09L22.91 15.78C23.03 15.9 23.03 16.1 22.91 16.22L16.22 22.91C16.1 23.03 15.9 23.03 15.78 22.91L9.09 16.22C8.97 16.1 8.97 15.9 9.09 15.78L15.78 9.09C15.9 8.97 16.1 8.97 16.22 9.09Z"}] },
+
+	// ---------- 数据流图 ----------
+	"dfd-external": { label: "外部实体", group: "dfd", w: 120, h: 70, outline: {"type":"rect","r":1,"hidden":false}, thumb: [{"d":"M6.4 9L25.6 9C25.82 9 26 9.18 26 9.4L26 22.6C26 22.82 25.82 23 25.6 23L6.4 23C6.18 23 6 22.82 6 22.6L6 9.4C6 9.18 6.18 9 6.4 9Z"}] },
+	"dfd-process": { label: "处理", group: "dfd", w: 120, h: 70, outline: {"type":"rect","r":16,"hidden":false}, thumb: [{"d":"M9 10L23 10C24.66 10 26 11.34 26 13L26 19C26 20.66 24.66 22 23 22L9 22C7.34 22 6 20.66 6 19L6 13C6 11.34 7.34 10 9 10Z"}] },
+	"dfd-store": { label: "数据存储", group: "dfd", w: 140, h: 60, outline: {"type":"rect","r":0,"hidden":true}, scene: [[["M",0,0],["L",140,0]],[["M",0,60],["L",140,60]],[["M",0,0],["L",0,60]],[["M",24,0],["L",24,60]]], thumb: [{"d":"M8 9L26 9M8 23L26 23M8 9L8 23M11.5 9L11.5 23"}] },
+
+	// ---------- 其他 ----------
+	"other-note": { label: "便签", group: "other", w: 120, h: 80, outline: {"type":"path","d":[["M",120,79],["C",120,79.5522847,119.552285,80,119,80],["L",1,80],["C",0.4477153,80,0,79.5522847,0,79],["L",0,1],["C",0,0.4477153,0.4477153,0,1,0],["L",100,0],["L",120,20],["L",120,79],["Z"]],"hidden":false}, scene: [[["M",120,20],["L",100.5,20],["C",100.223858,20,100,19.7761424,100,19.5],["L",100,0]]], thumb: [{"d":"M6.4 9L21 9L25.88 13.88C25.96 13.96 26 14.06 26 14.17L26 22.6C26 22.82 25.82 23 25.6 23L6.4 23C6.18 23 6 22.82 6 22.6L6 9.4C6 9.18 6.18 9 6.4 9Z"},{"d":"M21 9L21 13.6C21 13.82 21.18 14 21.4 14L26 14"}] },
+	"other-cloud": { label: "云", group: "other", w: 112, h: 80, outline: {"type":"path","d":[["M",20.6665465,28.3657378],["C",9.0184823,12.0418488,29.8104362,1.5251218,41.8853768,16.5362653],["C",41.1592489,-4.3380418,87.3193529,-8.1490155,88.6486324,20.930009],["C",103.875914,12.7155897,116.726702,29.8609474,101.339386,39.434501],["C",122.97831,47.5058532,108.447103,73.4138921,86.4692273,64.7475232],["C",86.3334719,64.958338,86.1921896,65.1661294,86.0455508,65.3708699],["C",81.9792975,83.9250756,49.2991196,84.5216854,42.2982472,68.9125048],["C",27.3426857,79.041314,7.4780067,68.88778,15.843504,56.1252668],["C",-8.1440256,55.1167183,-3.5710215,23.0030303,20.6665465,28.3657378],["Z"]],"hidden":false}, thumb: [{"d":"M9.06 13.67C6.77 10.41 10.86 8.31 13.23 11.31C13.08 7.13 22.15 6.37 22.41 12.19C25.4 10.54 27.93 13.97 24.91 15.89C29.16 17.5 26.3 22.68 21.99 20.95C21.96 20.99 21.93 21.03 21.9 21.07C21.1 24.79 14.68 24.9 13.31 21.78C10.37 23.81 6.47 21.78 8.11 19.23C3.4 19.02 4.3 12.6 9.06 13.67Z"}] },
+	"other-callout": { label: "标注", group: "other", w: 140, h: 70, outline: {"type":"polygon","points":[[0,0],[106.4,0],[140,35],[106.4,70],[0,70]],"hidden":false}, thumb: [{"d":"M6.4 10.5L21.2 10.5C21.32 10.5 21.43 10.56 21.51 10.66L26 16L21.51 21.34C21.43 21.44 21.32 21.5 21.2 21.5L6.4 21.5C6.18 21.5 6 21.32 6 21.1L6 10.9C6 10.68 6.18 10.5 6.4 10.5Z"}] },
 };

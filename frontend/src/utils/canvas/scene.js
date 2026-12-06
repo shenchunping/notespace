@@ -113,6 +113,13 @@ function collectDescendants(doc, ids) {
 }
 
 export function removeSelection(doc, nodeIds = [], edgeIds = []) {
+	// 删除分区时子节点保留，仅解除归属，不级联删除。
+	const sectionIds = new Set((nodeIds || []).filter(id => findNode(doc, id)?.type === 'section'));
+	if (sectionIds.size) {
+		for (const node of doc.nodes || []) {
+			if (node?.parentId && sectionIds.has(node.parentId)) node.parentId = null;
+		}
+	}
 	const nodeSet = collectDescendants(doc, nodeIds);
 	const edgeSet = new Set(edgeIds);
 	const removedEdges = [];
@@ -130,13 +137,13 @@ function movementSet(doc, ids) {
 	const set = new Set(ids);
 	const queue = [...ids]
 		.map(id => findNode(doc, id))
-		.filter(node => node && (node.type === 'lane' || node.type === 'group'));
+		.filter(node => node && (node.type === 'lane' || node.type === 'group' || node.type === 'section'));
 	while (queue.length) {
 		const parent = queue.shift();
 		for (const node of doc.nodes) {
 			if (node?.parentId === parent.id && !set.has(node.id)) {
 				set.add(node.id);
-				if (node.type === 'lane' || node.type === 'group') queue.push(node);
+				if (node.type === 'lane' || node.type === 'group' || node.type === 'section') queue.push(node);
 			}
 		}
 	}
@@ -368,14 +375,14 @@ export function distributeSelection(doc, ids = [], axis = 'horizontal') {
 
 export function matchSelectionSize(doc, ids = [], options = {}) {
 	const key = options.key === 'w' || options.key === 'h' ? options.key : 'both';
-	const nodes = (ids || []).map(id => findNode(doc, id)).filter(Boolean);
+	const nodes = (ids || []).map(id => findNode(doc, id)).filter(node => node && !node.locked && !node.hidden);
 	if (nodes.length < 2) return 0;
-	const reference = nodes[nodes.length - 1];
+	const maxW = Math.max(...nodes.map(node => Number(node.w) || 0));
+	const maxH = Math.max(...nodes.map(node => Number(node.h) || 0));
 	let count = 0;
 	for (const node of nodes) {
-		if (node === reference || node.locked) continue;
-		if (key === 'w' || key === 'both') node.w = reference.w;
-		if (key === 'h' || key === 'both') node.h = reference.h;
+		if (key === 'w' || key === 'both') node.w = maxW;
+		if (key === 'h' || key === 'both') node.h = maxH;
 		count += 1;
 	}
 	return count;
@@ -413,6 +420,30 @@ export function assignLaneMembership(doc) {
 		const nextParent = target ? target.id : null;
 		if (node.parentId !== nextParent) {
 			node.parentId = nextParent;
+			changed += 1;
+		}
+	}
+	return changed;
+}
+
+// 新分区创建后，把完全落在其范围内的普通节点归入分区（不含泳道/分组/分区容器）。
+export function assignSectionMembership(doc, sectionId) {
+	const section = findNode(doc, sectionId);
+	if (!section || section.type !== 'section') return 0;
+	const rect = getNodeBounds(section);
+	let changed = 0;
+	for (const node of doc.nodes || []) {
+		if (!node || node.id === sectionId) continue;
+		if (node.type === 'lane' || node.type === 'group' || node.type === 'section') continue;
+		const box = getNodeBounds(node);
+		const inside =
+			box.x >= rect.x &&
+			box.y >= rect.y &&
+			box.x + box.w <= rect.x + rect.w &&
+			box.y + box.h <= rect.y + rect.h;
+		if (!inside) continue;
+		if (node.parentId !== sectionId) {
+			node.parentId = sectionId;
 			changed += 1;
 		}
 	}

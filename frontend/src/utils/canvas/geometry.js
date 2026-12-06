@@ -201,6 +201,24 @@ export function boundsOfPoints(points) {
 	return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
+// 画笔/路径节点的点使用节点局部坐标，展示包围盒需要叠加 node.x/node.y。
+export function getNodeVisualBounds(node) {
+	if (!node) return { x: 0, y: 0, w: 0, h: 0 };
+	if (node.type !== 'pen' && node.type !== 'path') return getNodeBounds(node);
+	const points = Array.isArray(node.points) ? node.points : [];
+	if (!points.length) return getNodeBounds(node);
+	const box = boundsOfPoints(points);
+	const offsetX = Number(node.x) || 0;
+	const offsetY = Number(node.y) || 0;
+	return { x: box.x + offsetX, y: box.y + offsetY, w: box.w, h: box.h };
+}
+
+// 单个坐标吸附到网格倍数，供拖动/缩放与新建节点复用。
+export function snapToGrid(value, gridSize = GRID_SIZE) {
+	const size = Number(gridSize) || GRID_SIZE;
+	return Math.round((Number(value) || 0) / size) * size;
+}
+
 export function computeSnap(rect, otherRects, options = {}) {
 	const bounds = getNodeBounds(rect);
 	const others = (Array.isArray(otherRects) ? otherRects : []).map(getNodeBounds);

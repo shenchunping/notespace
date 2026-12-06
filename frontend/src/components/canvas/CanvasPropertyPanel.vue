@@ -1,8 +1,9 @@
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
-import { MINDMAP_THEMES } from "../../utils/canvas/constants.js";
+import { MINDMAP_THEMES, STICKY_PRESETS, STICKY_SIZE_PRESETS } from "../../utils/canvas/constants.js";
 import { findMindNode, flattenMindmap } from "../../utils/canvas/mindmap.js";
 import { BOARD_SHAPES, FLOWCHART_SHAPES } from "../../utils/canvas/shapes.js";
+import CanvasLayerPanel from "./CanvasLayerPanel.vue";
 
 const MIXED = Symbol("mixed");
 
@@ -16,11 +17,15 @@ const props = defineProps({
 
 const emit = defineEmits([
 	"patch-style",
+	"apply-sticky-size",
 	"patch-edge",
 	"patch-node",
 	"patch-doc",
 	"action",
 	"select-node",
+	"select-nodes",
+	"delete-nodes",
+	"layer-move",
 	"focus-node",
 	"outline-toggle",
 	"search",
@@ -76,9 +81,42 @@ const selectedNodes = computed(() =>
 const selectedEdgeList = computed(() =>
 	(props.selectedEdges || []).map(id => (props.doc?.edges || []).find(edge => edge && edge.id === id)).filter(Boolean),
 );
+const onlyLanes = computed(() => selectedNodes.value.length > 0 && selectedNodes.value.every(node => node?.type === "lane"));
+const onlySections = computed(() => selectedNodes.value.length > 0 && selectedNodes.value.every(node => node?.type === "section"));
+const onlySticky = computed(() => selectedNodes.value.length > 0 && selectedNodes.value.every(node => node?.type === "sticky"));
+const laneOrientation = computed(() => {
+	const value = commonOf(selectedNodes.value, node => node?.orientation || "horizontal");
+	return value === MIXED ? "" : value;
+});
 const mindNode = computed(() => (props.kind === "mindmap" ? selectedNodes.value[0] || null : null));
 const mindStyle = computed(() => mindNode.value?.style || {});
+const mindNodeTextById = computed(() => {
+	const map = new Map();
+	for (const row of flattenMindmap(props.doc?.root)) map.set(row.id, row.text);
+	for (const item of props.doc?.floating || []) map.set(item.id, item.text);
+	return map;
+});
+const relatedSummaries = computed(() => {
+	const id = mindNode.value?.id;
+	if (props.kind !== "mindmap" || !id) return [];
+	return (props.doc?.summaries || []).filter(item => Array.isArray(item?.nodeIds) && item.nodeIds.includes(id));
+});
+const relatedRelationships = computed(() => {
+	const id = mindNode.value?.id;
+	if (props.kind !== "mindmap" || !id) return [];
+	return (props.doc?.relationships || []).filter(item => item && (item.fromId === id || item.toId === id));
+});
 const primaryEdge = computed(() => selectedEdgeList.value[0] || null);
+const singleImageNode = computed(() =>
+	props.kind !== "mindmap" && selectedNodes.value.length === 1 && selectedNodes.value[0]?.type === "image"
+		? selectedNodes.value[0]
+		: null,
+);
+const imageFitValue = computed(() => {
+	const style = singleImageNode.value?.style || {};
+	const value = String(style.imageFit || style.fit || "cover");
+	return IMAGE_FITS.some(item => item.id === value) ? value : "cover";
+});
 
 function commonOf(list, getter) {
 	if (!list.length) return undefined;
@@ -141,18 +179,7 @@ const compactValue = computed(() => {
 
 const FILL_COLORS = ["#ffffff", "#f7f8fa", "#e8f3ff", "#eef2ff", "#eefbf3", "#fff7e8", "#ffece8", "#fff3b0"];
 const STROKE_COLORS = ["#c9d1cc", "#3370ff", "#7b61ff", "#00a870", "#ff7d00", "#f54a45", "#1f2329", "#8f959e"];
-const ICON_OPTIONS = ["⭐", "🔴", "🟡", "🟢", "🚩", "❗", "❓"];
-const NODE_TYPE_LABELS = {
-	shape: "形状",
-	text: "文本",
-	sticky: "便签",
-	image: "图片",
-	pen: "画笔",
-	path: "矢量路径",
-	group: "分组",
-	lane: "泳道",
-	mindmap: "导图",
-};
+const ICON_OPTIONS = ["⭐", "🔴", "🟡", "🟢", "🚩", "❗", "❓", "✅", "❌", "⏰", "🔥", "💡", "📌", "📎", "🔖", "👍", "🚀"];
 
 const STROKE_STYLES = [
 	{ id: "solid", label: "实线" },
@@ -198,6 +225,28 @@ const LINE_STYLES = [
 	{ id: "straight", label: "直线" },
 	{ id: "elbow", label: "折线" },
 ];
+const GRID_TYPES = [
+	{ id: "dot", label: "点阵" },
+	{ id: "line", label: "线格" },
+	{ id: "none", label: "无" },
+];
+const BACKGROUND_PRESETS = ["#fafbfc", "#ffffff", "#f7f8fa", "#eef2ff", "#eefbf3", "#fff7e8"];
+const LANE_ORIENTATIONS = [
+	{ id: "horizontal", label: "横向" },
+	{ id: "vertical", label: "纵向" },
+];
+const IMAGE_FITS = [
+	{ id: "cover", label: "裁剪填充" },
+	{ id: "contain", label: "完整显示" },
+	{ id: "stretch", label: "拉伸填满" },
+];
+const FONT_FAMILIES = [
+	{ id: "", label: "系统默认" },
+	{ id: "'Source Han Sans SC', 'Noto Sans SC', 'PingFang SC', sans-serif", label: "思源黑体" },
+	{ id: "'Songti SC', 'SimSun', serif", label: "宋体" },
+	{ id: "'Kaiti SC', 'KaiTi', serif", label: "楷体" },
+	{ id: "'SFMono-Regular', Menlo, Consolas, monospace", label: "等宽" },
+];
 
 function lineIcon(paths) {
 	return `<svg viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
@@ -214,6 +263,10 @@ const ALIGN_ICONS = {
 	"eye-off": lineIcon('<path d="M1.5 9S4.4 4 9 4c1.3 0 2.5.4 3.5 1M16.5 9S13.6 14 9 14c-1.3 0-2.5-.4-3.5-1"/><path d="M3 15L15 3"/>'),
 	lock: lineIcon('<rect x="4" y="8" width="10" height="7" rx="1.4"/><path d="M6 8V6a3 3 0 0 1 6 0v2"/>'),
 	unlock: lineIcon('<rect x="4" y="8" width="10" height="7" rx="1.4"/><path d="M6 8V6a3 3 0 0 1 5.6-1.4"/>'),
+	"flip-h": lineIcon('<path d="M9 3v12"/><path d="M7 6L3.5 9 7 12"/><path d="M11 6l3.5 3L11 12"/>'),
+	"flip-v": lineIcon('<path d="M3 9h12"/><path d="M6 7l3-3.5 3 3.5"/><path d="M6 11l3 3.5 3-3.5"/>'),
+	underline: lineIcon('<path d="M5 3v6a4 4 0 0 0 8 0V3"/><path d="M3.5 15h11"/>'),
+	strikethrough: lineIcon('<path d="M5 4.5c0-1.4 1.6-2.5 4-2.5s3.6.9 3.8 2.2M5 13.4c.2 1.4 1.8 2.3 4 2.3 2.2 0 3.8-.9 3.8-2.2"/><path d="M2.5 9h13"/>'),
 };
 
 const shapeOptions = computed(() => {
@@ -231,10 +284,6 @@ const shapeOptions = computed(() => {
 	return options;
 });
 
-const layerNodes = computed(() =>
-	[...docNodes.value].sort((left, right) => (Number(right.z) || 0) - (Number(left.z) || 0)),
-);
-
 const pageStats = computed(() => {
 	if (props.kind === "mindmap") {
 		return { first: "主题", second: "节点", firstValue: 1, secondValue: Math.max(0, flattenMindmap(props.doc?.root).length - 1) };
@@ -245,6 +294,12 @@ const pageStats = computed(() => {
 		firstValue: docNodes.value.length,
 		secondValue: (props.doc?.edges || []).length,
 	};
+});
+const backgroundSettings = computed(() => props.doc?.background || {});
+const gridType = computed(() => {
+	const value = backgroundSettings.value.grid;
+	if (value === "line" || value === "none") return value;
+	return value === false ? "none" : "dot";
 });
 
 const zoomPercent = computed(() => {
@@ -274,12 +329,68 @@ function patchStyle(key, value) {
 	emit("patch-style", { style: { [key]: value } });
 }
 
+// 便签预设同时写入底色与可读文字色，一次提交可整体撤销。
+function applyStickyPreset(preset) {
+	if (!preset) return;
+	emit("patch-style", { style: { fill: preset.fill, color: preset.color } });
+}
+
+function applyStickySize(preset) {
+	if (!preset) return;
+	emit("apply-sticky-size", { w: preset.w, h: preset.h });
+}
+
+function setLineHeight(event) {
+	const raw = String(event.target.value ?? "").trim();
+	if (!raw) return;
+	const value = Number(raw);
+	if (!Number.isFinite(value)) return;
+	const next = Math.round(Math.min(3, Math.max(1, value)) * 10) / 10;
+	patchStyle("lineHeight", next);
+	event.target.value = String(next);
+}
+
+function replaceImage() {
+	if (!singleImageNode.value) return;
+	emit("action", "replace-image");
+}
+
+function setImageFit(event) {
+	const value = String(event.target.value || "");
+	if (!IMAGE_FITS.some(item => item.id === value)) return;
+	patchStyle("imageFit", value);
+}
+
+function openCrop() {
+	if (!singleImageNode.value?.src) return;
+	emit("action", "crop-image");
+}
+
+function toggleStyleFlag(key, fallback = false) {
+	patchStyle(key, !Boolean(styleValue(key, fallback)));
+}
+
+function setFontFamily(event) {
+	patchStyle("fontFamily", String(event.target.value || ""));
+}
+
 function patchNodeAttrs(attrs, id) {
 	emit("patch-node", id ? { id, attrs } : { attrs });
 }
 
+// 切换泳道方向只更新方向与形状，保持 x/y/w/h 与泳道内节点归属不变。
+function setLaneOrientation(orientation) {
+	if (!LANE_ORIENTATIONS.some(item => item.id === orientation)) return;
+	if (laneOrientation.value === orientation) return;
+	patchNodeAttrs({ orientation, shape: orientation === "vertical" ? "laneV" : "laneH" });
+}
+
 function patchDocAttrs(attrs) {
 	emit("patch-doc", { attrs });
+}
+
+function patchBackground(attrs) {
+	patchDocAttrs({ background: { ...backgroundSettings.value, ...attrs } });
 }
 
 function patchEdgeAttrs(attrs) {
@@ -303,6 +414,10 @@ function setLink(event) {
 	patchNodeAttrs({ link: String(event.target.value || "") });
 }
 
+function setNodeText(event) {
+	patchNodeAttrs({ text: String(event.target.value ?? "") });
+}
+
 function setText(event) {
 	if (!mindNode.value) return;
 	patchNodeAttrs({ text: String(event.target.value ?? "") }, mindNode.value.id);
@@ -323,6 +438,24 @@ function setMindImage(event) {
 	patchNodeAttrs({ image: String(event.target.value || "") || null }, mindNode.value.id);
 }
 
+const imageInput = ref(null);
+
+function pickMindImage() {
+	imageInput.value?.click?.();
+}
+
+function onMindImage(event) {
+	const file = event?.target?.files?.[0];
+	if (!file || !mindNode.value) return;
+	const targetId = mindNode.value.id;
+	const reader = new FileReader();
+	reader.onload = () => {
+		patchNodeAttrs({ image: String(reader.result || "") || null }, targetId);
+	};
+	reader.readAsDataURL(file);
+	event.target.value = "";
+}
+
 function toggleIcon(icon) {
 	if (!mindNode.value) return;
 	const current = Array.isArray(mindNode.value.icons) ? mindNode.value.icons : [];
@@ -333,6 +466,10 @@ function toggleIcon(icon) {
 function toggleMindStyle(key) {
 	const next = key === "bold" ? !mindStyle.value.bold : mindStyle.value.italic ? "normal" : "italic";
 	patchStyle(key, next);
+}
+
+function toggleMindFlag(key) {
+	patchStyle(key, !Boolean(mindStyle.value[key]));
 }
 
 function toggleCollapsed() {
@@ -357,16 +494,6 @@ function setEdgeNumber(key, event, min, max) {
 	const value = Number(event.target.value);
 	if (!Number.isFinite(value)) return;
 	patchEdgeAttrs({ style: { ...(primaryEdge.value?.style || {}), [key]: Math.min(max, Math.max(min, value)) } });
-}
-
-function layerSummary(node) {
-	const text = String(node?.text || "").trim();
-	if (text) return text.length > 12 ? `${text.slice(0, 12)}…` : text;
-	return "未命名";
-}
-
-function typeLabel(node) {
-	return NODE_TYPE_LABELS[node?.type] || "对象";
 }
 
 function themeStyle(theme) {
@@ -408,6 +535,41 @@ function setCompact(event) {
 	const value = Number(event.target.value);
 	if (!Number.isFinite(value)) return;
 	patchDocAttrs({ meta: { ...(props.doc?.meta || {}), compact: Math.min(100, Math.max(0, value)) } });
+}
+
+function setSummaryText(item, event) {
+	const text = String(event.target.value ?? "");
+	if (!item || text === item.text) return;
+	patchDocAttrs({
+		summaries: (props.doc?.summaries || []).map(entry => (entry.id === item.id ? { ...entry, text } : entry)),
+	});
+}
+
+function removeSummary(item) {
+	if (!item) return;
+	patchDocAttrs({ summaries: (props.doc?.summaries || []).filter(entry => entry.id !== item.id) });
+}
+
+function relationshipEnds(item) {
+	if (!item) return "";
+	const from = mindNodeTextById.value.get(item.fromId) || "未命名主题";
+	const to = mindNodeTextById.value.get(item.toId) || "未命名主题";
+	return `${from} → ${to}`;
+}
+
+function setRelationshipLabel(item, event) {
+	const label = String(event.target.value ?? "");
+	if (!item || label === item.label) return;
+	patchDocAttrs({
+		relationships: (props.doc?.relationships || []).map(entry =>
+			entry.id === item.id ? { ...entry, label } : entry,
+		),
+	});
+}
+
+function removeRelationship(item) {
+	if (!item) return;
+	patchDocAttrs({ relationships: (props.doc?.relationships || []).filter(entry => entry.id !== item.id) });
 }
 </script>
 
@@ -454,9 +616,12 @@ function setCompact(event) {
 							<div class="ns-canvas-panel-row">
 								<span class="ns-canvas-panel-label">图片</span>
 								<div class="ns-canvas-panel-field">
-									<input class="ns-canvas-panel-input" :value="mindNode.image || ''" placeholder="图片地址" @change="setMindImage" />
+									<input class="ns-canvas-panel-input" :value="mindNode.image || ''" placeholder="图片地址或上传" @change="setMindImage" />
+									<button type="button" class="ns-canvas-toggle" title="上传图片" @click="pickMindImage">上传</button>
+									<button v-if="mindNode.image" type="button" class="ns-canvas-toggle" title="清除图片" @click="patchNodeAttrs({ image: null }, mindNode.id)">清除</button>
 								</div>
 							</div>
+							<input ref="imageInput" type="file" accept="image/*" class="ns-canvas-file-input" @change="onMindImage" />
 							<p class="ns-canvas-panel-section">外观</p>
 							<div class="ns-canvas-panel-row">
 								<span class="ns-canvas-panel-label">填充</span>
@@ -479,10 +644,34 @@ function setCompact(event) {
 								</div>
 							</div>
 							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">行高</span>
+								<div class="ns-canvas-panel-field">
+									<input class="ns-canvas-panel-number" type="number" min="1" max="3" step="0.1" :value="styleMixed('lineHeight') ? '' : numberValue('lineHeight', 1.4)" placeholder="多个值" @change="setLineHeight" />
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">高亮</span>
+								<div class="ns-canvas-panel-field">
+									<input type="color" class="ns-canvas-panel-color" :value="colorValue('highlight', '#ffe58f')" title="文字高亮" @input="patchStyle('highlight', $event.target.value)" />
+									<button type="button" class="ns-canvas-panel-action" title="清除高亮" @click="patchStyle('highlight', '')">无</button>
+									<span v-if="styleMixed('highlight')" class="ns-canvas-panel-mixed">多个值</span>
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
 								<span class="ns-canvas-panel-label">字形</span>
 								<div class="ns-canvas-panel-field">
 									<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text" :class="{ active: mindStyle.bold }" title="加粗" @click="toggleMindStyle('bold')">B</button>
 									<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text ns-canvas-italic" :class="{ active: mindStyle.italic }" title="斜体" @click="toggleMindStyle('italic')">I</button>
+									<button type="button" class="ns-canvas-toggle" :class="{ active: mindStyle.underline }" title="下划线" v-html="ALIGN_ICONS.underline" @click="toggleMindFlag('underline')"></button>
+									<button type="button" class="ns-canvas-toggle" :class="{ active: mindStyle.strikethrough }" title="删除线" v-html="ALIGN_ICONS.strikethrough" @click="toggleMindFlag('strikethrough')"></button>
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">字体</span>
+								<div class="ns-canvas-panel-field">
+									<select class="ns-canvas-panel-select" :value="mindStyle.fontFamily || ''" @change="setFontFamily">
+										<option v-for="item in FONT_FAMILIES" :key="item.id" :value="item.id">{{ item.label }}</option>
+									</select>
 								</div>
 							</div>
 							<div class="ns-canvas-panel-row">
@@ -499,12 +688,82 @@ function setCompact(event) {
 									<button type="button" class="ns-canvas-panel-action ns-canvas-panel-action-wide" @click="toggleCollapsed">{{ mindNode.collapsed ? "展开子节点" : "折叠子节点" }}</button>
 								</div>
 							</div>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">边界</span>
+								<div class="ns-canvas-panel-field">
+									<el-switch size="small" :model-value="Boolean(mindNode.boundary)" @change="patchNodeAttrs({ boundary: $event }, mindNode.id)" />
+								</div>
+							</div>
+							<p class="ns-canvas-panel-section">概要</p>
+							<div v-if="relatedSummaries.length" class="ns-canvas-panel-list">
+								<div v-for="item in relatedSummaries" :key="item.id" class="ns-canvas-panel-row ns-canvas-panel-item">
+									<input class="ns-canvas-panel-input" :value="item.text" placeholder="概要文字" @change="setSummaryText(item, $event)" />
+									<button type="button" class="ns-canvas-panel-action" title="删除概要" @click="removeSummary(item)">删除</button>
+								</div>
+							</div>
+							<p v-else class="ns-canvas-panel-hint">选中同级主题后可添加概要</p>
+							<p class="ns-canvas-panel-section">关系线</p>
+							<div v-if="relatedRelationships.length" class="ns-canvas-panel-list">
+								<div v-for="item in relatedRelationships" :key="item.id" class="ns-canvas-panel-item">
+									<div class="ns-canvas-panel-row">
+										<input class="ns-canvas-panel-input" :value="item.label" placeholder="关系标签" @change="setRelationshipLabel(item, $event)" />
+										<button type="button" class="ns-canvas-panel-action" title="删除关系线" @click="removeRelationship(item)">删除</button>
+									</div>
+									<p class="ns-canvas-panel-item-hint">{{ relationshipEnds(item) }}</p>
+								</div>
+							</div>
+							<p v-else class="ns-canvas-panel-hint">选中两个主题后可添加关系线</p>
 						</template>
 						<p v-else class="ns-canvas-panel-hint">选择导图节点后可编辑样式</p>
 					</template>
 					<template v-else>
 						<section v-if="selectedNodes.length" class="ns-canvas-panel-group">
 							<p class="ns-canvas-panel-section">节点样式 <span v-if="selectedNodes.length > 1" class="ns-canvas-panel-badge">已选 {{ selectedNodes.length }} 个</span></p>
+							<template v-if="onlySticky">
+								<p class="ns-canvas-panel-section">便签</p>
+								<div class="ns-canvas-swatches is-sticky">
+									<button v-for="item in STICKY_PRESETS" :key="'sticky-' + item.id" type="button" class="ns-canvas-swatch is-sticky" :style="{ background: item.fill }" :title="item.label" @click="applyStickyPreset(item)"></button>
+								</div>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">尺寸</span>
+									<div class="ns-canvas-panel-field">
+										<div class="ns-canvas-segment">
+											<button v-for="item in STICKY_SIZE_PRESETS" :key="'sticky-size-' + item.id" type="button" class="ns-canvas-segment-item" :title="item.w + ' × ' + item.h" @click="applyStickySize(item)">{{ item.label }}</button>
+										</div>
+									</div>
+								</div>
+							</template>
+							<template v-if="singleImageNode">
+								<p class="ns-canvas-panel-section">图片</p>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">内容</span>
+									<div class="ns-canvas-panel-field">
+										<button type="button" class="ns-canvas-panel-action ns-canvas-panel-action-wide" title="替换图片" @click="replaceImage">替换图片</button>
+									</div>
+								</div>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">填充方式</span>
+									<div class="ns-canvas-panel-field">
+										<select class="ns-canvas-panel-select" :value="imageFitValue" @change="setImageFit">
+											<option v-for="item in IMAGE_FITS" :key="item.id" :value="item.id">{{ item.label }}</option>
+										</select>
+									</div>
+								</div>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">翻转</span>
+									<div class="ns-canvas-panel-field">
+										<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('flipH', false)) }" title="水平翻转" v-html="ALIGN_ICONS['flip-h']" @click="toggleStyleFlag('flipH')"></button>
+										<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('flipV', false)) }" title="垂直翻转" v-html="ALIGN_ICONS['flip-v']" @click="toggleStyleFlag('flipV')"></button>
+									</div>
+								</div>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">裁剪</span>
+									<div class="ns-canvas-panel-field">
+										<button type="button" class="ns-canvas-panel-action ns-canvas-panel-action-wide" title="裁剪图片" @click="openCrop">裁剪图片</button>
+									</div>
+								</div>
+							</template>
+							<template v-if="!onlySections">
 							<div class="ns-canvas-panel-row">
 								<span class="ns-canvas-panel-label">填充</span>
 								<div class="ns-canvas-panel-field">
@@ -559,6 +818,44 @@ function setCompact(event) {
 									<el-switch size="small" :model-value="Boolean(styleValue('shadow', false))" @change="patchStyle('shadow', $event)" />
 								</div>
 							</div>
+							</template>
+							<template v-if="onlySections">
+							<p class="ns-canvas-panel-section">分区</p>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">名称</span>
+								<div class="ns-canvas-panel-field">
+									<input class="ns-canvas-panel-input" :value="nodeAttrMixed('text') ? '' : nodeAttr('text', '')" :placeholder="nodeAttrMixed('text') ? '多个值' : '分区名称'" @change="setNodeText" />
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">背景色</span>
+								<div class="ns-canvas-panel-field">
+									<input type="color" class="ns-canvas-panel-color" :value="colorValue('fill', '#eef3ff')" title="背景色" @input="patchStyle('fill', $event.target.value)" />
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">边框色</span>
+								<div class="ns-canvas-panel-field">
+									<input type="color" class="ns-canvas-panel-color" :value="colorValue('stroke', '#a9bde0')" title="边框色" @input="patchStyle('stroke', $event.target.value)" />
+								</div>
+							</div>
+							</template>
+							<p v-if="onlyLanes" class="ns-canvas-panel-section">泳道</p>
+							<div v-if="onlyLanes" class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">名称</span>
+								<div class="ns-canvas-panel-field">
+									<input class="ns-canvas-panel-input" :value="nodeAttrMixed('text') ? '' : nodeAttr('text', '')" :placeholder="nodeAttrMixed('text') ? '多个值' : '泳道名称'" @change="setNodeText" />
+								</div>
+							</div>
+							<div v-if="onlyLanes" class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">方向</span>
+								<div class="ns-canvas-panel-field">
+									<div class="ns-canvas-segment is-pair">
+										<button v-for="item in LANE_ORIENTATIONS" :key="item.id" type="button" class="ns-canvas-segment-item" :class="{ active: laneOrientation === item.id }" @click="setLaneOrientation(item.id)">{{ item.label }}</button>
+									</div>
+								</div>
+							</div>
+							<template v-if="!onlySections">
 							<p class="ns-canvas-panel-section">文字</p>
 							<div class="ns-canvas-panel-row">
 								<span class="ns-canvas-panel-label">文字色</span>
@@ -574,10 +871,35 @@ function setCompact(event) {
 								</div>
 							</div>
 							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">行高</span>
+								<div class="ns-canvas-panel-field">
+									<input class="ns-canvas-panel-number" type="number" min="1" max="3" step="0.1" :value="styleMixed('lineHeight') ? '' : numberValue('lineHeight', 1.4)" placeholder="多个值" @change="setLineHeight" />
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">高亮</span>
+								<div class="ns-canvas-panel-field">
+									<input type="color" class="ns-canvas-panel-color" :value="colorValue('highlight', '#ffe58f')" title="文字高亮" @input="patchStyle('highlight', $event.target.value)" />
+									<button type="button" class="ns-canvas-panel-action" title="清除高亮" @click="patchStyle('highlight', '')">无</button>
+									<span v-if="styleMixed('highlight')" class="ns-canvas-panel-mixed">多个值</span>
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
 								<span class="ns-canvas-panel-label">字形</span>
 								<div class="ns-canvas-panel-field">
 									<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text" :class="{ active: numberValue('fontWeight', 400) >= 600 }" title="加粗" @click="patchStyle('fontWeight', numberValue('fontWeight', 400) >= 600 ? 400 : 600)">B</button>
 									<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text ns-canvas-italic" :class="{ active: styleValue('fontStyle', 'normal') === 'italic' }" title="斜体" @click="patchStyle('fontStyle', styleValue('fontStyle', 'normal') === 'italic' ? 'normal' : 'italic')">I</button>
+									<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('underline', false)) }" title="下划线" v-html="ALIGN_ICONS.underline" @click="toggleStyleFlag('underline')"></button>
+									<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('strikethrough', false)) }" title="删除线" v-html="ALIGN_ICONS.strikethrough" @click="toggleStyleFlag('strikethrough')"></button>
+								</div>
+							</div>
+							<div class="ns-canvas-panel-row">
+								<span class="ns-canvas-panel-label">字体</span>
+								<div class="ns-canvas-panel-field">
+									<select class="ns-canvas-panel-select" :value="styleMixed('fontFamily') ? '__mixed__' : styleValue('fontFamily', '')" @change="setFontFamily">
+										<option v-if="styleMixed('fontFamily')" value="__mixed__" disabled>多个值</option>
+										<option v-for="item in FONT_FAMILIES" :key="item.id" :value="item.id">{{ item.label }}</option>
+									</select>
 								</div>
 							</div>
 							<div class="ns-canvas-panel-row">
@@ -592,8 +914,9 @@ function setCompact(event) {
 									<button v-for="align in ['top', 'middle', 'bottom']" :key="align" type="button" class="ns-canvas-toggle" :class="{ active: styleValue('valign', 'middle') === align }" :title="align === 'top' ? '顶端对齐' : align === 'middle' ? '垂直居中' : '底端对齐'" v-html="ALIGN_ICONS[align]" @click="patchStyle('valign', align)"></button>
 								</div>
 							</div>
+							</template>
 							<p class="ns-canvas-panel-section">对象</p>
-							<div class="ns-canvas-panel-row">
+							<div v-if="!onlySections" class="ns-canvas-panel-row">
 								<span class="ns-canvas-panel-label">形状</span>
 								<div class="ns-canvas-panel-field">
 									<select class="ns-canvas-panel-select" :value="nodeAttrMixed('shape') ? '__mixed__' : nodeAttr('shape', 'rect')" @change="patchNodeAttrs({ shape: $event.target.value })">
@@ -682,16 +1005,8 @@ function setCompact(event) {
 					</template>
 				</template>
 				<template v-else-if="tab === 'layers'">
-					<p class="ns-canvas-panel-section">图层（ {{ layerNodes.length }} ）</p>
-					<div class="ns-canvas-layer-list">
-						<div v-for="node in layerNodes" :key="node.id" class="ns-canvas-layer-item" :class="{ selected: selection.includes(node.id), hidden: node.hidden }" @click="emit('select-node', node.id)">
-							<span class="ns-canvas-layer-index">{{ typeLabel(node) }}</span>
-							<span class="ns-canvas-layer-name">{{ layerSummary(node) }}</span>
-							<button type="button" class="ns-canvas-layer-icon" :title="node.hidden ? '显示' : '隐藏'" v-html="node.hidden ? ALIGN_ICONS['eye-off'] : ALIGN_ICONS.eye" @click.stop="emit('patch-node', { id: node.id, attrs: { hidden: !node.hidden } })"></button>
-							<button type="button" class="ns-canvas-layer-icon" :title="node.locked ? '解锁' : '锁定'" v-html="node.locked ? ALIGN_ICONS.lock : ALIGN_ICONS.unlock" @click.stop="emit('patch-node', { id: node.id, attrs: { locked: !node.locked } })"></button>
-						</div>
-						<p v-if="!layerNodes.length" class="ns-canvas-panel-hint">画布中还没有对象</p>
-					</div>
+					<p class="ns-canvas-panel-section">图层（ {{ docNodes.length }} ）</p>
+					<CanvasLayerPanel :nodes="docNodes" :selection="selection" @select-nodes="emit('select-nodes', $event)" @patch-node="emit('patch-node', $event)" @delete-nodes="emit('delete-nodes', $event)" @layer-move="emit('layer-move', $event)" />
 					<p class="ns-canvas-panel-section">排列</p>
 					<div class="ns-canvas-layer-actions">
 						<button type="button" class="ns-canvas-panel-action" @click="emit('action', 'align-left')">左对齐</button>
@@ -727,15 +1042,36 @@ function setCompact(event) {
 						</div>
 					</div>
 					<div class="ns-canvas-panel-row">
-						<span class="ns-canvas-panel-label">点阵网格</span>
+						<span class="ns-canvas-panel-label">网格样式</span>
 						<div class="ns-canvas-panel-field">
-							<el-switch size="small" :model-value="doc?.background?.grid !== false" @change="patchDocAttrs({ background: { ...(doc?.background || {}), grid: $event } })" />
+							<div class="ns-canvas-segment">
+								<button v-for="item in GRID_TYPES" :key="item.id" type="button" class="ns-canvas-segment-item" :class="{ active: gridType === item.id }" @click="patchBackground({ grid: item.id })">{{ item.label }}</button>
+							</div>
+						</div>
+					</div>
+					<div class="ns-canvas-panel-row">
+						<span class="ns-canvas-panel-label">网格颜色</span>
+						<div class="ns-canvas-panel-field">
+							<input type="color" class="ns-canvas-panel-color" :value="backgroundSettings.gridColor || '#d9dedb'" title="网格颜色" @input="patchBackground({ gridColor: $event.target.value })" />
+						</div>
+					</div>
+					<div class="ns-canvas-panel-row">
+						<span class="ns-canvas-panel-label">背景预设</span>
+						<div class="ns-canvas-panel-field ns-canvas-bg-presets">
+							<button v-for="color in BACKGROUND_PRESETS" :key="'bg-' + color" type="button" class="ns-canvas-swatch" :style="{ background: color }" :title="color" @click="patchBackground({ color })"></button>
 						</div>
 					</div>
 					<div class="ns-canvas-panel-row">
 						<span class="ns-canvas-panel-label">背景色</span>
 						<div class="ns-canvas-panel-field">
-							<input type="color" class="ns-canvas-panel-color" :value="doc?.background?.color || '#fafbfc'" title="背景色" @input="patchDocAttrs({ background: { ...(doc?.background || {}), color: $event.target.value } })" />
+							<input type="color" class="ns-canvas-panel-color" :value="backgroundSettings.color || '#fafbfc'" title="背景色" @input="patchBackground({ color: $event.target.value })" />
+							<span class="ns-canvas-panel-value">{{ backgroundSettings.color || '#fafbfc' }}</span>
+						</div>
+					</div>
+					<div class="ns-canvas-panel-row">
+						<span class="ns-canvas-panel-label">吸附到网格</span>
+						<div class="ns-canvas-panel-field">
+							<el-switch size="small" :model-value="backgroundSettings.snap !== false" @change="patchBackground({ snap: $event })" />
 						</div>
 					</div>
 					<p class="ns-canvas-panel-section">信息</p>
@@ -768,6 +1104,13 @@ function setCompact(event) {
 					<p class="ns-canvas-panel-section">线条样式</p>
 					<div class="ns-canvas-segment">
 						<button v-for="item in LINE_STYLES" :key="item.id" type="button" class="ns-canvas-segment-item" :class="{ active: (doc.lineStyle || 'curve') === item.id }" @click="patchDocAttrs({ lineStyle: item.id })">{{ item.label }}</button>
+					</div>
+					<p class="ns-canvas-panel-section">编号</p>
+					<div class="ns-canvas-panel-row">
+						<span class="ns-canvas-panel-label">显示编号</span>
+						<div class="ns-canvas-panel-field">
+							<el-switch size="small" :model-value="Boolean(doc.numbering)" @change="patchDocAttrs({ numbering: $event })" />
+						</div>
 					</div>
 					<p class="ns-canvas-panel-section">紧凑度</p>
 					<div class="ns-canvas-panel-row">
@@ -924,6 +1267,9 @@ function setCompact(event) {
   flex: 1;
   min-width: 0;
 }
+.ns-canvas-file-input {
+  display: none;
+}
 .ns-canvas-panel-input,
 .ns-canvas-panel-select,
 .ns-canvas-panel-number,
@@ -993,6 +1339,19 @@ function setCompact(event) {
   border: 1px solid rgba(0, 0, 0, 0.12);
   border-radius: 3px;
   cursor: pointer;
+}
+.ns-canvas-swatches.is-sticky {
+  padding-left: 0;
+}
+.ns-canvas-swatch.is-sticky {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+}
+.ns-canvas-bg-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .ns-canvas-toggle {
   display: flex;
@@ -1067,6 +1426,26 @@ function setCompact(event) {
   font-size: 12px;
   line-height: 20px;
   text-align: center;
+}
+.ns-canvas-panel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 2px;
+}
+.ns-canvas-panel-item {
+  min-height: 26px;
+}
+.ns-canvas-panel-item .ns-canvas-panel-input {
+  flex: 1;
+  min-width: 0;
+}
+.ns-canvas-panel-item-hint {
+  margin: 0;
+  padding-left: 2px;
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
+  line-height: 16px;
 }
 .ns-canvas-layer-list {
   display: flex;
@@ -1162,6 +1541,9 @@ function setCompact(event) {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
+}
+.ns-canvas-segment.is-pair {
+  grid-template-columns: repeat(2, 1fr);
 }
 .ns-canvas-segment-item {
   height: 26px;

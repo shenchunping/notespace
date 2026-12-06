@@ -151,8 +151,9 @@ export function canvasFencePlugin(md) {
 		if (!source) {
 			return `<div class="ns-canvas is-empty" data-canvas-kind="${escapeHtml(kind)}"><div class="ns-canvas-body"><span class="ns-canvas-empty">空${escapeHtml(label)}，回到编辑器点击「编辑」开始创作</span></div></div>\n`;
 		}
+		const decoded = decodeCanvasDocument(kind, source);
 		const encoded = encodeBase64(source);
-		const title = escapeHtml(label);
+		const title = escapeHtml(decoded.ok && decoded.doc?.title ? decoded.doc.title : label);
 		return `<div class="ns-canvas" data-canvas-kind="${escapeHtml(kind)}" data-canvas-source="${escapeHtml(encoded)}" data-canvas-title="${title}"><div class="ns-canvas-bar"><span class="ns-canvas-kind"><i></i>${title}</span><span class="ns-canvas-actions"><button type="button" data-canvas-action="fit" title="适应画布">适应</button><button type="button" data-canvas-action="fullscreen" title="全屏查看">全屏</button></span></div><div class="ns-canvas-body"><span class="ns-canvas-loading">正在渲染${title}…</span></div></div>\n`;
 	};
 	wrapped.nsCanvasWrapped = true;

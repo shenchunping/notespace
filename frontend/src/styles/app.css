@@ -306,6 +306,40 @@ p {
   font-size: 11px;
   color: #929ca7;
 }
+.list-scope {
+  display: block;
+  margin-top: 2px;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.list-select-button { flex-shrink: 0; height: 24px; padding: 0 6px; color: var(--el-text-color-secondary); font-size: 12px; }
+.list-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 18px 8px;
+  flex-shrink: 0;
+}
+.list-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clear-filters { margin-left: auto; height: 22px; padding: 0 4px; font-size: 11px; }
 .list-sort-caption { display: inline-flex; align-items: center; gap: 5px; }
 .search-wrap .list-toolbar-button, .search-wrap .list-options-button { flex-shrink: 0; width: 28px; height: 32px; margin: 0; padding: 5px; border-radius: 5px; color: #74808c; }
 .search-wrap .list-options-button { background: #f5f6f8; }
@@ -331,6 +365,10 @@ p {
 .list-option-item:hover, .list-option-item:focus-visible { background: #f2f4f7; }
 .list-option-item.active { color: #377d64; }
 .list-option-item .el-icon { width: 14px; color: #94a2b3; }
+.list-option-item:disabled { color: #b8c0c9; cursor: not-allowed; opacity: 0.7; }
+.list-option-item:disabled:hover { background: transparent; }
+.list-option-item:disabled .el-icon { color: #c6ccd3; }
+.list-option-hint { margin: 0; padding: 0 12px 6px; color: #a3adb8; font-size: 11px; line-height: 16px; }
 .notes-scroll {
   flex: 1;
   min-height: 0;
@@ -340,19 +378,29 @@ p {
   display: block;
   position: relative;
   width: 100%;
-  padding: 8px 12px;
+  padding: 6px 10px;
   background: transparent;
   border: 1px solid transparent;
   text-align: left;
   border-radius: 5px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
   cursor: pointer;
   transition: background 0.15s;
   background:#fafafa;
 }
+.comfortable-list .note-card {
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.compact-list .note-card {
+  padding: 6px 10px;
+  margin-bottom: 4px;
+}
 .note-card:hover {
   background: #f5f6f8;
 }
+.note-card[draggable="true"] { cursor: grab; }
+.note-card[draggable="true"]:active { cursor: grabbing; }
 .note-card.selected {
   background: #eef5f1;
   border-color: transparent;
@@ -364,13 +412,21 @@ p {
 }
 .note-card .note-card-more {
   position: absolute;
-  top: 4px;
+  top: 7px;
   right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s;
   background: var(--el-fill-color-blank, #fff);
+  border-radius: 4px;
 }
+.note-card .note-card-more .el-icon { font-size: 14px; }
 .note-card:hover .note-card-more,
 .note-card:focus-within .note-card-more {
   opacity: 1;
@@ -383,7 +439,7 @@ html.dark .note-card-more {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-right: 20px;
+  padding-right: 6px;
   font-size: 13px;
 }
 .note-card-heading > .el-icon {
@@ -402,11 +458,12 @@ html.dark .note-card-more {
   color: #bba766;
   font-size: 12px;
 }
-.note-card p {
+.note-card-excerpt {
   color: #8d9b91;
   font-size: 11px;
-  line-height: 1.9;
-  margin: 9px 0 15px;
+  line-height: 1.6;
+  margin: 6px 0 0;
+  padding-left: 24px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -415,19 +472,51 @@ html.dark .note-card-more {
 }
 .note-card-footer {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   margin-top: 6px;
   font-size: 10px;
   color: #a0a9b4;
   padding-left: 24px;
+  min-width: 0;
+  overflow: hidden;
 }
-.note-card-footer span:last-child {
+.note-card-time, .note-card-chars {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.note-card-folder {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  max-width: 100px;
+  text-align: right;
 }
+.compact-list .note-card-excerpt { display: none; }
+.compact-list .note-card-footer {
+  margin-top: 2px;
+  white-space: nowrap;
+}
+.compact-list .note-card-folder { display: none; }
+.note-group-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 4px 5px;
+  margin: 6px 0 4px;
+  background: #fff;
+  color: #8b96a1;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+.note-group-header:first-child { margin-top: 0; }
+.note-group-count { color: #a9b3bd; font-weight: 400; }
 .list-footer {
   display: flex;
   justify-content: space-between;
@@ -2401,6 +2490,9 @@ html.dark .focus-exit .el-button {
     padding: 17px 16px;
     margin-bottom: 8px;
   }
+  .note-card[draggable="true"] {
+    cursor: pointer;
+  }
   .note-card-heading {
     font-size: 15px;
   }
@@ -2408,7 +2500,7 @@ html.dark .focus-exit .el-button {
     font-size: 11px;
     margin-top: 10px;
   }
-  .note-card-footer span:last-child {
+  .note-card-folder {
     max-width: 50%;
   }
   .search-wrap .el-input__wrapper {
@@ -2930,6 +3022,13 @@ html.dark :is(.editor-topbar, .list-footer, .sidebar-footer, .history-caption, .
 html.dark .editor-topbar { background: #141917; }
 html.dark :is(.note-list-options-popper.el-popover, .version-item) { border-color: #3a4740; }
 html.dark :is(.list-options-divider, .reading-lock-links > span) { background: #3a4740; }
+html.dark .note-card-excerpt { color: #9aa9a0; }
+html.dark .note-card-footer { color: #7d8c83; }
+html.dark .note-group-header { background: #20272c; border-bottom: 1px solid #303b35; color: #9aa9a0; }
+html.dark .note-group-count { color: #77857c; }
+html.dark .list-option-hint { color: #7d8c83; }
+html.dark .list-option-item:disabled { color: #5f6b64; }
+html.dark .list-option-item:disabled .el-icon { color: #59655e; }
 html.dark :is(.editor-title-input, .editor-title-display) { color: #e6efe9; }
 html.dark .editor-title-input::placeholder { color: #7d8c83; }
 html.dark .editor-title-meta { color: #7d8c83; }
@@ -3210,6 +3309,31 @@ html.dark .ns-canvas-lightbox-close:hover {
 .trash-batch-progress { display: block; margin-top: 8px; }
 .trash-batch-error { flex-shrink: 0; max-height: 140px; overflow: auto; }
 
+/* 笔记批量选择：沿用回收站工具条布局，补充复选框与选中底色。 */
+.list-panel .trash-batch-toolbar.note-batch-toolbar { padding: 4px 18px 12px; }
+.list-panel .note-batch-toolbar .trash-batch-selection > .el-checkbox { height: 28px; }
+.list-panel .note-batch-toolbar .trash-batch-actions { gap: 18px; margin-top: 4px; }
+.list-panel .note-batch-toolbar .trash-batch-actions > .el-button { height: 26px; padding: 0; font-size: 12px; }
+.note-item-checkbox { flex: none; height: 20px; margin: 0; }
+.note-item-checkbox .el-checkbox__label { padding-left: 0; }
+.note-card.is-checked {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-7);
+}
+.note-card.is-checked:hover { background: var(--el-color-primary-light-8); }
+html.dark .note-batch-toolbar { border-bottom-color: #3a4740; }
+html.dark .note-card.is-checked { background: #2b3831; border-color: #3f5a4b; }
+html.dark .note-card.is-checked:hover { background: #324339; }
+html.dark .list-scope { color: #7d8c83; }
+html.dark .list-filter-chip { background: #2b3831; color: #9fb0a6; }
+@media (max-width: 800px) {
+  .list-filter-bar { padding: 0 20px 8px; }
+  .list-panel .trash-batch-toolbar.note-batch-toolbar { padding: 4px 18px 10px; }
+  .list-panel .note-batch-toolbar .trash-batch-actions { gap: 14px; }
+  .note-item-checkbox .el-checkbox__inner { width: 18px; height: 18px; }
+  .note-item-checkbox .el-checkbox__inner::after { height: 9px; left: 6px; top: 2px; }
+}
+
 
 
 .sidebar-library {
@@ -3255,7 +3379,7 @@ html.dark .sidebar-footer > .sidebar-utility-nav.is-active { color: var(--el-col
 
 /* 全部笔记与根文件夹采用同一层级的行尺寸和图文对齐。 */
 .sidebar-library { --library-row-height: 34px; }
-.sidebar-library .library-navigation { margin-bottom: 2px; }
+.sidebar-library .library-navigation { margin-bottom: 8px; }
 .sidebar-library .el-menu-item {
   height: var(--library-row-height);
   line-height: var(--library-row-height);
@@ -3285,6 +3409,79 @@ html.dark .sidebar-footer > .sidebar-utility-nav.is-active { color: var(--el-col
 }
 @media (max-width: 800px) {
   .sidebar-library { --library-row-height: 38px; }
+}
+
+/* 目录工具条：搜索与批量展开/收起。 */
+.folder-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin: 0 2px 10px;
+}
+.folder-tools .folder-search { flex: 1; min-width: 0; }
+.folder-tools .folder-search .el-input__wrapper {
+  padding-left: 8px;
+  padding-right: 6px;
+  background: var(--el-fill-color-extra-light);
+  box-shadow: none;
+}
+.folder-tools .folder-search .el-input__inner { font-size: 12px; }
+.folder-tools .folder-search .el-input__prefix { color: var(--el-text-color-secondary); }
+.folder-tools .folder-tool {
+  flex: none;
+  height: 24px !important;
+  padding: 4px !important;
+  color: var(--el-text-color-secondary);
+}
+.folder-tools .el-button + .el-button { margin-left: 0; }
+
+/* 目录树中的笔记节点、数量徽标与归属高亮。 */
+.sidebar-library .tree-row.is-note { color: var(--el-text-color-regular); font-weight: 400; }
+.sidebar-library .tree-row.is-note > .tree-note-icon { color: var(--el-text-color-secondary); font-size: 14px; }
+.sidebar-library .tree-row.is-active-note,
+.sidebar-library .tree-row.is-active-note > .tree-note-icon { color: var(--el-color-primary); font-weight: 600; }
+.sidebar-library .tree-row.is-ancestor,
+.sidebar-library .tree-row.is-ancestor > .el-icon:first-child { color: var(--el-color-primary); }
+.sidebar-library .tree-count {
+  flex: none;
+  margin-left: 2px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 400;
+}
+.sidebar-library .tree-row:not(.is-note) { cursor: grab; }
+.sidebar-library .tree-row:not(.is-note):active { cursor: grabbing; }
+
+/* 拖拽反馈沿用 el-tree 自带的放置指示与内部高亮。 */
+.sidebar-library .el-tree__drop-indicator { height: 2px; border-radius: 2px; background: var(--el-color-primary); }
+.sidebar-library .el-tree-node.is-drop-inner > .el-tree-node__content {
+  border-radius: 7px;
+  outline: 1px dashed var(--el-color-primary);
+  outline-offset: -2px;
+}
+
+/* 将列表中的笔记拖到目录文件夹或「全部笔记」时的可放置高亮。 */
+.sidebar .el-menu-item.is-drop-target,
+.sidebar-library .tree-row.is-drop-target {
+  border-radius: 7px;
+  background: var(--el-color-primary-light-9);
+  outline: 1px dashed var(--el-color-primary);
+  outline-offset: -2px;
+}
+
+html.dark .sidebar-library .tree-row.is-active-note,
+html.dark .sidebar-library .tree-row.is-ancestor { color: #a4d5bb; }
+html.dark .sidebar-library .tree-count { background: #2b3831; color: #9fb0a6; }
+html.dark .folder-tools .folder-search .el-input__wrapper { background: #1b2227; }
+html.dark .sidebar .el-menu-item.is-drop-target,
+html.dark .sidebar-library .tree-row.is-drop-target {
+  background: #26382e;
+  outline-color: #63a985;
 }
 
 .el-dropdown-menu__item.folder-menu-danger:not(.is-disabled) { color: var(--el-color-danger); }

@@ -11,7 +11,7 @@ const ALLOWED_TAGS = [
   "hr",
 ];
 
-const ALLOWED_ATTR = ["href", "src", "alt", "title"];
+const ALLOWED_ATTR = ["href", "src", "alt", "title", "data-language"];
 
 // 网页与 Word 会带大量排版属性，显式禁止，防止依赖 DOMPurify 默认配置的变动。
 const FORBID_ATTR = [
@@ -36,7 +36,10 @@ function safeImgSrc(value) {
   if (!src) return null;
   if (HTTP_PROTOCOL.test(src)) return src;
   // 协议相对地址（//host）字面上是相对路径，实际会走外部协议，按外链处理。
-  if (src.startsWith("//") || ANY_PROTOCOL.test(src)) return null;
+  if (src.startsWith("//")) return null;
+  // 安全的 data:image/* URI —— 剪贴板里的图片常以 data URI 形式存在
+  if (/^data:image\/[a-z0-9+.-]+(?:;base64)?,/i.test(src)) return src;
+  if (ANY_PROTOCOL.test(src)) return null;
   return src;
 }
 

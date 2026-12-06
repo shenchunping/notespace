@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from "node:sqlite";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { within } from "./access.mjs";
 
 const tokenHash = (token) => createHash("sha256").update(token).digest("hex");
@@ -86,11 +86,46 @@ export class NoteDatabase {
       )
       .run(username, password.salt, password.hash, Date.now());
   }
+  // gateway 模式首次打开 workspace 时自动注入哨兵用户，
+  // 让每个 NAS uid 的 workspace 在 database 里都有一行 users 记录，
+  // 后续 session 创建 / 状态查询都能正常工作。幂等（有则跳过）。
+  // 哨兵 password_salt="" 用于后续 isGatewayAutoUser 检测。
+  ensureGatewayUser(uid) {
+    const existing = this.connection
+      .prepare("SELECT id FROM users WHERE id=1").get();
+    if (existing) return false;
+    const salt = "";
+    const hash = scryptSync("__gateway_auto__", "", 64).toString("hex");
+    this.connection
+      .prepare(
+        "INSERT INTO users (id,username,password_salt,password_hash,created) VALUES (1,?,?,?,?)",
+      )
+      .run(`nas-${uid}`, salt, hash, Date.now());
+    return true;
+  }
+  // 当前 workspace 的 users 记录是否是 gateway 自动注入的哨兵用户
+  // （password_salt 为空字符串——真实密码的 salt 是 randomBytes(16).toString("hex")）
+  isGatewayAutoUser() {
+    const row = this.connection
+      .prepare("SELECT password_salt FROM users WHERE id=1").get();
+    return row?.password_salt === "";
+  }
   changePassword(password) {
     this.transaction(() => {
       this.connection
         .prepare("UPDATE users SET password_salt=?,password_hash=? WHERE id=1")
         .run(password.salt, password.hash);
+      this.connection.exec("DELETE FROM sessions");
+    });
+  }
+  // 取消登录密码：将当前 workspace 的账号还原为 gateway 自动注入的哨兵状态
+  // （password_salt=""），身份重新完全由网关（NAS 登录）保证，本地不再保留
+  // 可校验的登录密码。仅在网关模式下有意义。
+  resetToGatewayAuto() {
+    this.transaction(() => {
+      this.connection
+        .prepare("UPDATE users SET password_salt=?,password_hash=? WHERE id=1")
+        .run("", scryptSync("__gateway_auto__", "", 64).toString("hex"));
       this.connection.exec("DELETE FROM sessions");
     });
   }

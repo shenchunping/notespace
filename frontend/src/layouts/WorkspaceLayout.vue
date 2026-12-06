@@ -53,7 +53,8 @@ import TypographySettings from "../components/TypographySettings.vue";
 import { submitFormOnEnter } from "../utils/form-submit.js";
 import { exportPreviewToPdf } from "../utils/export-pdf.js";
 import { exportPreviewToWord } from "../utils/export-word.js";
-import { countTaskItems } from "../utils/markdown-headings.js";
+import { countTaskItems, countNoteChars } from "../utils/markdown-headings.js";
+import { noteExcerpt, formatRelativeTime, groupNotesByDate } from "../utils/note-list.js";
 import { themePreference, isDark, editorTheme, toggleTheme } from "../stores/theme.js";
 import { readNoteTypography, typographyVars, globalTypography } from "../stores/typography.js";
 import logoUrl from "../assets/logo.js";
@@ -68,6 +69,10 @@ const confirmPassword = ref(""),
 	passwordBusy = ref(false),
 	passwordDialog = ref(false),
 	passwordError = ref("");
+const removeLoginDialog = ref(false),
+	removeLoginForm = ref(""),
+	removeLoginBusy = ref(false),
+	removeLoginError = ref("");
 const isMobile = ref(window.matchMedia("(max-width:800px)").matches),
 	mobilePane = ref("list"),
 	navOpen = ref(false),
@@ -112,9 +117,20 @@ const sortOptions = [
 	{ key: "name", label: "文件名称" },
 	{ key: "size", label: "文件大小" },
 ];
-const sortDirection = ref(listPreferences.direction === "asc" ? "asc" : "desc");
-const listView = ref(listPreferences.view === "comfortable" ? "comfortable" : "compact");
+const storedSortValid = sortOptions.some((option) => option.key === listPreferences.sort);
+const defaultSort = storedSortValid ? listPreferences.sort : "name";
+const sortDirection = ref(
+	listPreferences.direction === "asc" || listPreferences.direction === "desc"
+		? listPreferences.direction
+		: defaultSort === "name"
+			? "asc"
+			: "desc",
+);
+const listView = ref(listPreferences.view === "compact" ? "compact" : "comfortable");
 const showListDates = ref(listPreferences.showDates !== false);
+const groupDates = ref(listPreferences.groupDates === true);
+const includeChildren = ref(listPreferences.includeChildren !== false);
+const onlyFavorites = ref(listPreferences.onlyFavorites === true);
 const listOptionsOpen = ref(false),
 	searchInput = ref(null);
 const state = ref({
@@ -127,7 +143,7 @@ const state = ref({
 	section = ref("all"),
 	folder = ref(""),
 	query = ref(""),
-	sort = ref(sortOptions.some((option) => option.key === listPreferences.sort) ? listPreferences.sort : "updated"),
+	sort = ref(defaultSort),
 	selected = ref(null),
 	title = ref(""),
 	content = ref(""),
@@ -151,9 +167,10 @@ const typographyStyle = computed(() => {
 	return { ...vars, "--doc-page-width": vars["--doc-width"] };
 });
 const todoStats = computed(() => countTaskItems(content.value));
-watch([sort, sortDirection, listView, showListDates], () => {
+const noteChars = computed(() => countNoteChars(content.value));
+watch([sort, sortDirection, listView, showListDates, groupDates, includeChildren, onlyFavorites], () => {
 	try {
-		localStorage.setItem("notespace:list-options", JSON.stringify({ sort: sort.value, direction: sortDirection.value, view: listView.value, showDates: showListDates.value }));
+		localStorage.setItem("notespace:list-options", JSON.stringify({ sort: sort.value, direction: sortDirection.value, view: listView.value, showDates: showListDates.value, groupDates: groupDates.value, includeChildren: includeChildren.value, onlyFavorites: onlyFavorites.value }));
 	} catch {
 		/* List preferences are optional when browser storage is unavailable. */
 	}
@@ -172,7 +189,16 @@ function selectListOption(command) {
 			sortDirection.value = key === "name" ? "asc" : "desc";
 		}
 	} else if (command === "dates") showListDates.value = !showListDates.value;
+	else if (command === "group") groupDates.value = !groupDates.value;
+	else if (command === "favorites") onlyFavorites.value = !onlyFavorites.value;
+	else if (command === "children") includeChildren.value = !includeChildren.value;
 	listOptionsOpen.value = false;
+}
+function clearFilters() {
+	onlyFavorites.value = false;
+	includeChildren.value = true;
+	query.value = "";
+	searchInput.value?.blur?.();
 }
 watch(mode, async (value, previous) => {
 	if (previous === "edit" && value === "preview" && selected.value) await act(flush);
@@ -235,7 +261,7 @@ const historyDialog = ref(false),
 const exportDialog = ref(false),
 	exportBusy = ref(false),
 	exportTarget = ref("");
-const activeNoteIndex = ref(-1);
+const activeNotePath = ref("");
 const historyTabs = [
 	{ label: "全部记录", value: "all" },
 	{ label: "版本", value: "versions" },
@@ -691,31 +717,459 @@ const noteName = (path) => path.split("/").at(-1).replace(/\.md$/i, "");
 const noteCount = computed(() => state.value.entries.filter((e) => e.type === "note").length);
 const folders = computed(() => state.value.entries.filter((e) => e.type === "folder").sort((a, b) => a.path.localeCompare(b.path)));
 const destinations = computed(() => folders.value.filter((f) => !itemForm.value.from || (f.path !== itemForm.value.from && !f.path.startsWith(itemForm.value.from + "/"))));
+const parentPath = (path) => (typeof path === "string" && path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+const folderLabel = (entry) => entry.label || entry.path.split("/").at(-1);
+const FOLDER_ORDER_KEY = "notespace:folder-order",
+	TREE_EXPANDED_KEY = "notespace:tree-expanded";
+function readFolderOrder() {
+	try {
+		const stored = JSON.parse(localStorage.getItem(FOLDER_ORDER_KEY) || "{}");
+		return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+	} catch {
+		return {};
+	}
+}
+const folderOrder = ref(readFolderOrder());
+function persistFolderOrder() {
+	try {
+		localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(folderOrder.value));
+	} catch {
+		/* 目录顺序只在浏览器可用时保存。 */
+	}
+}
+function compareFolders(a, b, parent) {
+	const order = folderOrder.value[parent];
+	const ai = Array.isArray(order) ? order.indexOf(a.path) : -1,
+		bi = Array.isArray(order) ? order.indexOf(b.path) : -1;
+	if (ai !== -1 || bi !== -1) {
+		if (ai === -1) return 1;
+		if (bi === -1) return -1;
+		if (ai !== bi) return ai - bi;
+	}
+	return folderLabel(a).localeCompare(folderLabel(b), "zh-CN", { numeric: true }) || a.path.localeCompare(b.path);
+}
+const folderTreeRef = ref(null),
+	treeKey = ref(0),
+	folderQuery = ref("");
+function readExpandedKeys() {
+	try {
+		const stored = JSON.parse(localStorage.getItem(TREE_EXPANDED_KEY) || "null");
+		if (Array.isArray(stored)) return stored.filter((path) => typeof path === "string");
+	} catch {
+		/* 折叠偏好损坏时按首次进入处理。 */
+	}
+	return null;
+}
+const storedExpandedKeys = readExpandedKeys(),
+	expandedKeys = ref(storedExpandedKeys || []);
+let expandedSeeded = storedExpandedKeys !== null;
+function persistExpandedKeys() {
+	try {
+		localStorage.setItem(TREE_EXPANDED_KEY, JSON.stringify(expandedKeys.value));
+	} catch {
+		/* 折叠偏好只在浏览器可用时保存。 */
+	}
+}
 const tree = computed(() => {
 	const map = new Map(),
-		roots = [];
+		roots = [],
+		notesByParent = new Map();
 	for (const entry of folders.value)
 		map.set(entry.path, {
 			...entry,
 			label: entry.path.split("/").at(-1),
+			noteCount: 0,
 			children: [],
 		});
+	for (const entry of state.value.entries) {
+		if (entry.type !== "note") continue;
+		const parent = parentPath(entry.path);
+		if (!notesByParent.has(parent)) notesByParent.set(parent, []);
+		notesByParent.get(parent).push(entry);
+	}
 	for (const node of map.values()) {
-		const parent = map.get(node.path.slice(0, node.path.lastIndexOf("/")));
-		if (node.path.includes("/") && parent) parent.children.push(node);
+		const parent = map.get(parentPath(node.path));
+		if (parent) parent.children.push(node);
 		else roots.push(node);
 	}
+	for (const node of map.values()) {
+		const directNotes = notesByParent.get(node.path) || [];
+		node.noteCount = directNotes.length;
+		node.children.sort((a, b) => compareFolders(a, b, node.path));
+		node.children.push(
+			...directNotes
+				.map((entry) => ({ type: "note", path: entry.path, label: noteName(entry.path), note: entry }))
+				.sort((a, b) => a.label.localeCompare(b.label, "zh-CN", { numeric: true }) || a.path.localeCompare(b.path)),
+		);
+	}
+	roots.sort((a, b) => compareFolders(a, b, ""));
 	return roots;
 });
-const notes = computed(() =>
-	state.value.entries
-		.filter((e) => e.type === "note" && (section.value !== "favorites" || state.value.favorites.includes(e.path)) && (!folder.value || e.path.startsWith(folder.value + "/")) && (!query.value || (e.path + " " + (e.content ?? "")).toLowerCase().includes(query.value.toLowerCase())))
+function cleanFolderOrder() {
+	const paths = new Set(folders.value.map((entry) => entry.path));
+	let changed = false;
+	const next = {};
+	for (const [parent, list] of Object.entries(folderOrder.value)) {
+		if (parent && !paths.has(parent)) {
+			changed = true;
+			continue;
+		}
+		const filtered = Array.isArray(list) ? list.filter((path) => paths.has(path) && parentPath(path) === parent) : [];
+		if (!filtered.length) {
+			if (list?.length) changed = true;
+			continue;
+		}
+		if (!Array.isArray(list) || filtered.length !== list.length) changed = true;
+		next[parent] = filtered;
+	}
+	if (changed) {
+		folderOrder.value = next;
+		persistFolderOrder();
+	}
+}
+watch(
+	folders,
+	(list) => {
+		if (!list.length) return;
+		cleanFolderOrder();
+		if (!expandedSeeded) {
+			expandedSeeded = true;
+			expandedKeys.value = tree.value.map((node) => node.path);
+			return;
+		}
+		const paths = new Set(list.map((entry) => entry.path));
+		const next = expandedKeys.value.filter((path) => paths.has(path));
+		if (next.length !== expandedKeys.value.length) {
+			expandedKeys.value = next;
+			persistExpandedKeys();
+		}
+	},
+	{ immediate: true },
+);
+const treeFilterMethod = (value, data) => {
+	const keyword = String(value || "").trim().toLowerCase();
+	if (!keyword) return true;
+	return String(data.label || "").toLowerCase().includes(keyword) || String(data.path || "").toLowerCase().includes(keyword);
+};
+const folderSearchEmpty = computed(() => {
+	const keyword = folderQuery.value.trim().toLowerCase();
+	if (!keyword) return false;
+	const matched = folders.value.some((entry) => entry.path.toLowerCase().includes(keyword)) || state.value.entries.some((entry) => entry.type === "note" && parentPath(entry.path) && (entry.path.toLowerCase().includes(keyword) || noteName(entry.path).toLowerCase().includes(keyword)));
+	return !matched;
+});
+async function remountFolderTree() {
+	treeKey.value++;
+	await nextTick();
+	if (folderQuery.value) folderTreeRef.value?.filter(folderQuery.value);
+}
+watch(folderQuery, async (value) => {
+	if (!value) {
+		await remountFolderTree();
+		return;
+	}
+	folderTreeRef.value?.filter(value);
+});
+function clearFolderSearch() {
+	folderQuery.value = "";
+}
+function handleNodeExpand(data) {
+	if (folderQuery.value || data?.type !== "folder" || expandedKeys.value.includes(data.path)) return;
+	expandedKeys.value = [...expandedKeys.value, data.path];
+	persistExpandedKeys();
+}
+function handleNodeCollapse(data) {
+	if (folderQuery.value || data?.type !== "folder" || !expandedKeys.value.includes(data.path)) return;
+	expandedKeys.value = expandedKeys.value.filter((path) => path !== data.path);
+	persistExpandedKeys();
+}
+async function expandAllFolders() {
+	expandedKeys.value = folders.value.map((entry) => entry.path);
+	persistExpandedKeys();
+	await remountFolderTree();
+}
+async function collapseAllFolders() {
+	expandedKeys.value = [];
+	persistExpandedKeys();
+	await remountFolderTree();
+}
+const activeNoteTreePath = computed(() => lockView.value?.path || selected.value?.path || "");
+function isNoteAncestor(path) {
+	const active = activeNoteTreePath.value;
+	return Boolean(active) && active.startsWith(path + "/");
+}
+let folderDragNotifiedAt = 0;
+function allowFolderDrag(data) {
+	if (data?.type !== "folder" || isMobile.value || folderQuery.value) return false;
+	if (uploading.value) {
+		const now = Date.now();
+		if (now - folderDragNotifiedAt > 1500) {
+			folderDragNotifiedAt = now;
+			ElMessage.warning("请等待附件上传完成");
+		}
+		return false;
+	}
+	return true;
+}
+function allowFolderDrop(draggingNode, dropNode, type) {
+	const dragging = draggingNode?.data,
+		target = dropNode?.data;
+	if (dragging?.type !== "folder" || target?.type !== "folder") return false;
+	const from = dragging.path,
+		to = target.path;
+	if (!from || !to || to === from || to.startsWith(from + "/")) return false;
+	return type === "inner" || type === "prev" || type === "next";
+}
+function reorderFolder(from, targetPath, side, parent) {
+	const siblings = [...folders.value]
+		.filter((entry) => parentPath(entry.path) === parent)
+		.sort((a, b) => compareFolders(a, b, parent))
+		.map((entry) => entry.path);
+	const list = siblings.filter((path) => path !== from);
+	const index = list.indexOf(targetPath);
+	if (index === -1) return;
+	list.splice(side === "next" ? index + 1 : index, 0, from);
+	folderOrder.value = { ...folderOrder.value, [parent]: list };
+	persistFolderOrder();
+}
+async function handleFolderDrop(draggingNode, dropNode, dropType) {
+	const dragging = draggingNode?.data,
+		target = dropNode?.data;
+	if (dragging?.type !== "folder" || target?.type !== "folder" || !dragging.path || !target.path) return;
+	if (uploading.value) {
+		ElMessage.warning("请等待附件上传完成");
+		await remountFolderTree();
+		return;
+	}
+	const side = dropType === "inner" ? "inner" : dropType === "prev" || dropType === "before" ? "prev" : "next";
+	const oldParent = parentPath(dragging.path),
+		newParent = side === "inner" ? target.path : parentPath(target.path);
+	if (newParent === oldParent) {
+		if (side !== "inner") reorderFolder(dragging.path, target.path, side, oldParent);
+		await remountFolderTree();
+		return;
+	}
+	await act(async () => {
+		const from = dragging.path,
+			to = (newParent ? newParent + "/" : "") + dragging.label;
+		await flush();
+		try {
+			await guardedApi("/move", "POST", { from, to });
+			await load();
+			cleanFolderOrder();
+			if (folder.value === from || folder.value.startsWith(from + "/")) {
+				folder.value = to + folder.value.slice(from.length);
+				rememberNavigation({ type: "folder", path: folder.value });
+			}
+			const opened = selected.value?.path;
+			if (opened && (opened === from || opened.startsWith(from + "/"))) {
+				const nextPath = to + opened.slice(from.length);
+				const entry = state.value.entries.find((item) => item.type === "note" && item.path === nextPath);
+				if (entry) await openNote(entry);
+				else clearNote();
+			}
+			ElMessage.success("已移动文件夹");
+		} catch (e) {
+			await load();
+			throw e;
+		}
+	});
+	cleanFolderOrder();
+	await remountFolderTree();
+}
+async function openFolderTreeNode(data) {
+	if (!data) return;
+	await act(async () => {
+		if (data.type === "note") {
+			section.value = "all";
+			folder.value = parentPath(data.path);
+			query.value = "";
+			await openNote(data.note || data);
+		} else await openFolder(data.path);
+	});
+}
+function openFolderTreeMenu(event, data) {
+	openContextMenu(event, data.type === "note" ? "note" : "folder", data.path);
+}
+const draggingNotePath = ref(""),
+	noteDropTarget = ref(null);
+function startNoteDrag(event, note) {
+	if (selectionMode.value || isMobile.value) {
+		event.preventDefault();
+		return;
+	}
+	draggingNotePath.value = note.path;
+	noteDropTarget.value = null;
+	if (event.dataTransfer) {
+		event.dataTransfer.effectAllowed = "move";
+		event.dataTransfer.setData("text/plain", note.path);
+	}
+}
+function endNoteDrag() {
+	draggingNotePath.value = "";
+	noteDropTarget.value = null;
+}
+function onFolderDragOver(event, data) {
+	if (!draggingNotePath.value || data?.type !== "folder") return;
+	event.preventDefault();
+	if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+	noteDropTarget.value = data.path;
+}
+function onFolderDragLeave(event, data) {
+	if (noteDropTarget.value !== data?.path) return;
+	const next = event.relatedTarget;
+	if (next instanceof Node && event.currentTarget?.contains(next)) return;
+	noteDropTarget.value = null;
+}
+function onRootDragOver(event) {
+	if (!draggingNotePath.value) return;
+	event.preventDefault();
+	if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+	noteDropTarget.value = "";
+}
+function onRootDragLeave(event) {
+	if (noteDropTarget.value !== "") return;
+	const next = event.relatedTarget;
+	if (next instanceof Node && event.currentTarget?.contains(next)) return;
+	noteDropTarget.value = null;
+}
+function takeDraggedNote(event) {
+	const path = draggingNotePath.value || event?.dataTransfer?.getData("text/plain") || "";
+	draggingNotePath.value = "";
+	noteDropTarget.value = null;
+	return path;
+}
+async function dropNoteOnFolder(event, data) {
+	const path = takeDraggedNote(event);
+	if (!path || data?.type !== "folder") return;
+	await moveNoteToDirectory(path, data.path);
+}
+async function dropNoteOnRoot(event) {
+	const path = takeDraggedNote(event);
+	if (!path) return;
+	await moveNoteToDirectory(path, "");
+}
+async function moveNoteToDirectory(path, targetFolder) {
+	const from = parentPath(path);
+	if (from === targetFolder) {
+		ElMessage.info("已在该文件夹");
+		return;
+	}
+	if (uploading.value) {
+		ElMessage.warning("请等待附件上传完成");
+		return;
+	}
+	const to = (targetFolder ? targetFolder + "/" : "") + (path.split("/").at(-1) || "");
+	if (state.value.entries.some((entry) => entry.path === to)) {
+		ElMessage.warning("目标文件夹已存在同名笔记");
+		return;
+	}
+	await act(async () => {
+		await flush();
+		await guardedApi("/move", "POST", { from: path, to });
+		await load();
+		if (selected.value?.path === path) {
+			const entry = state.value.entries.find((item) => item.type === "note" && item.path === to);
+			if (entry) await openNote(entry);
+		}
+		ElMessage.success("已移动笔记");
+	});
+}
+const notes = computed(() => {
+	const keyword = query.value.trim().toLowerCase();
+	return state.value.entries
+		.filter((e) => {
+			if (e.type !== "note") return false;
+			if (section.value === "favorites" && !state.value.favorites.includes(e.path)) return false;
+			if (onlyFavorites.value && !state.value.favorites.includes(e.path)) return false;
+			if (folder.value) {
+				if (includeChildren.value) {
+					if (!e.path.startsWith(folder.value + "/")) return false;
+				} else if (parentPath(e.path) !== folder.value) return false;
+			}
+			if (keyword && !(e.path + " " + (e.content ?? "")).toLowerCase().includes(keyword)) return false;
+			return true;
+		})
 		.sort((a, b) => {
 			const field = sort.value === "updated" ? "modified" : sort.value;
 			const comparison = field === "name" ? noteName(a.path).localeCompare(noteName(b.path), "zh-CN", { numeric: true }) : (a[field] || 0) - (b[field] || 0);
 			return (sortDirection.value === "asc" ? comparison : -comparison) || a.path.localeCompare(b.path);
-		}),
+		});
+});
+const noteCards = computed(() =>
+	notes.value.map((note, index) => {
+		const locked = typeof note.content !== "string";
+		return {
+			...note,
+			index,
+			name: noteName(note.path),
+			excerpt: locked ? "加锁笔记，解锁后查看摘要" : noteExcerpt(note.content),
+			chars: locked ? null : countNoteChars(note.content),
+			relativeModified: formatRelativeTime(note.modified),
+		};
+	}),
 );
+const isDateSort = computed(() => sort.value === "updated" || sort.value === "created");
+const noteGroups = computed(() => {
+	if (!groupDates.value || !isDateSort.value) return null;
+	return groupNotesByDate(noteCards.value, sort.value === "created" ? "created" : "modified");
+});
+const listRows = computed(() => {
+	if (!noteGroups.value) return noteCards.value.map((note) => ({ type: "note", note }));
+	return noteGroups.value.flatMap((group) => [{ type: "group", key: group.key, label: group.label, count: group.notes.length }, ...group.notes.map((note) => ({ type: "note", note }))]);
+});
+const visualNotes = computed(() => listRows.value.filter((row) => row.type === "note").map((row) => row.note));
+const hasActiveFilters = computed(() => onlyFavorites.value || !includeChildren.value || !!query.value.trim());
+const filterScopeText = computed(() => {
+	const scope = section.value === "favorites" ? "我的收藏" : folder.value || "全部笔记";
+	const suffix = includeChildren.value ? "（含子文件夹）" : "（仅当前文件夹）";
+	if (query.value.trim()) return `在 ${scope} 中搜索${suffix}`;
+	const parts = [];
+	if (onlyFavorites.value) parts.push("仅收藏");
+	if (!includeChildren.value) parts.push("仅当前文件夹");
+	return parts.length ? `在 ${scope} 中筛选：${parts.join(" · ")}` : "";
+});
+const activeFilterChips = computed(() => {
+	const chips = [];
+	const keyword = query.value.trim();
+	if (keyword) chips.push(`关键词「${keyword}」`);
+	if (onlyFavorites.value) chips.push("仅收藏");
+	if (!includeChildren.value) chips.push("仅当前文件夹");
+	return chips;
+});
+const emptyListText = computed(() => {
+	if (section.value === "trash") return "没有笔记";
+	if (query.value.trim()) return "搜索无结果";
+	if (onlyFavorites.value) return "仅收藏为空";
+	if (folder.value) return "当前文件夹暂无笔记";
+	return "没有笔记";
+});
+const selectionMode = ref(false);
+const checkedNotePaths = ref([]);
+const allNotesChecked = computed(() => notes.value.length > 0 && notes.value.every((note) => checkedNotePaths.value.includes(note.path)));
+const someNotesChecked = computed(() => checkedNotePaths.value.length > 0 && !allNotesChecked.value);
+function enterSelectionMode() {
+	selectionMode.value = true;
+	checkedNotePaths.value = [];
+}
+function exitSelectionMode() {
+	selectionMode.value = false;
+	checkedNotePaths.value = [];
+}
+function toggleNoteSelection(path) {
+	checkedNotePaths.value = checkedNotePaths.value.includes(path) ? checkedNotePaths.value.filter((item) => item !== path) : [...checkedNotePaths.value, path];
+}
+function selectAllNotes(checked) {
+	checkedNotePaths.value = checked ? notes.value.map((note) => note.path) : [];
+}
+watch(notes, (list) => {
+	if (!checkedNotePaths.value.length) return;
+	const paths = new Set(list.map((note) => note.path));
+	const next = checkedNotePaths.value.filter((path) => paths.has(path));
+	if (next.length !== checkedNotePaths.value.length) checkedNotePaths.value = next;
+});
+watch([section, folderUnlock], () => {
+	if (section.value === "trash" || folderUnlock.value) exitSelectionMode();
+});
 const sectionTitle = computed(() => (section.value === "trash" ? "回收站" : section.value === "favorites" ? "我的收藏" : folder.value.split("/").at(-1) || "全部笔记"));
 const uploading = computed(() => activeUploads.value > 0);
 const attachments = computed(() => extractAttachments(content.value, state.value.attachments));
@@ -770,6 +1224,7 @@ function navigationKey() {
 function rememberNavigation(target = selected.value ? { type: "note", path: selected.value.path } : folder.value ? { type: "folder", path: folder.value } : null) {
 	sessionStorage.setItem(navigationKey(), JSON.stringify({ section: section.value, folder: folder.value, target }));
 }
+const integerMs = (value) => (Number.isFinite(Number(value)) ? Math.round(Number(value)) : value);
 async function restoreNavigation() {
 	let saved;
 	try {
@@ -781,8 +1236,22 @@ async function restoreNavigation() {
 	section.value = ["all", "favorites", "trash"].includes(saved.section) ? saved.section : "all";
 	folder.value = typeof saved.folder === "string" ? saved.folder : "";
 	if (saved.target?.type === "folder") await openFolder(saved.target.path);
-	else if (saved.target?.type === "note") await openNote({ path: saved.target.path });
-	else if (saved.target?.type === "trash") {
+	else if (saved.target?.type === "note") {
+		const known = state.value.entries.some((entry) => entry.type === "note" && entry.path === saved.target.path);
+		if (!known) {
+			sessionStorage.removeItem(navigationKey());
+			await choose(section.value, folder.value);
+		} else {
+			try {
+				await openNote({ path: saved.target.path });
+			} catch (e) {
+				if (e?.status === 404) {
+					sessionStorage.removeItem(navigationKey());
+					await choose(section.value, folder.value);
+				} else throw e;
+			}
+		}
+	} else if (saved.target?.type === "trash") {
 		const item = state.value.trash.find((entry) => entry.id === saved.target.id);
 		if (item) await openTrash(item);
 		else await choose("trash");
@@ -847,6 +1316,7 @@ async function openNote(note) {
 		note = await withAccess(() => api("/note?path=" + encodeURIComponent(note.path)), { path: note.path, type: "note", navigation });
 		if (navigation !== navigationVersion) return;
 		selected.value = { ...note };
+		selected.value.modified = integerMs(selected.value.modified);
 		editorSession.value++;
 		title.value = note.title;
 		content.value = note.content;
@@ -887,7 +1357,7 @@ function exportPayload() {
 	return {
 		title: title.value || selected.value?.path?.split("/").at(-1)?.replace(/\.md$/i, ""),
 		updatedAt: docUpdatedAt.value,
-		wordCount: content.value.length,
+		wordCount: noteChars.value,
 		todoStats: todoStats.value,
 	};
 }
@@ -969,6 +1439,33 @@ async function changePassword() {
 		passwordBusy.value = false;
 	}
 }
+function openRemoveLoginPassword() {
+	removeLoginForm.value = "";
+	removeLoginError.value = "";
+	removeLoginDialog.value = true;
+}
+async function submitRemoveLoginPassword() {
+	if (removeLoginBusy.value) return;
+	removeLoginBusy.value = true;
+	removeLoginError.value = "";
+	try {
+		if (uploading.value) throw Error("请等待附件上传完成");
+		if (!removeLoginForm.value) throw Error("请输入当前登录密码");
+		await flush();
+		await api("/account/password", "POST", {
+			currentPassword: removeLoginForm.value,
+			remove: true,
+		});
+		removeLoginDialog.value = false;
+		settings.value = false;
+		ElMessage.success("已取消登录密码，将使用飞牛账号登录");
+		window.location.reload();
+	} catch (e) {
+		removeLoginError.value = e.message || "操作失败";
+	} finally {
+		removeLoginBusy.value = false;
+	}
+}
 function networkChange() {
 	offline.value = !navigator.onLine;
 	if (!offline.value && dirty && ready.value) act(flush);
@@ -1010,7 +1507,7 @@ const saveQueue = createSaveQueue({
 		const previous = note.path;
 		const old = state.value.entries.find((e) => e.path === previous);
 		Object.assign(note, result);
-		note.modified = result.modified;
+		note.modified = integerMs(result.modified);
 		note.content = text;
 		if (old) Object.assign(old, result, { content: text });
 		state.value.favorites = state.value.favorites.map((path) => (path === previous ? result.path : path));
@@ -1108,49 +1605,56 @@ function moveItem(path) {
 async function submitItem() {
 	if (itemBusy.value) return;
 	itemBusy.value = true;
-	await act(async () => {
-		await flush();
-		const form = itemForm.value;
-		const name = form.mode === "move" ? (form.from.split("/").at(-1) || "").replace(/\.md$/i, "") : form.name.trim();
-		if (!name || /[\\/:*?"<>|]/.test(name) || name.startsWith(".")) throw Error("名称不能为空，且不能包含路径分隔符或特殊字符");
-		const key = (form.parent ? form.parent + "/" : "") + name + (form.kind === "note" ? ".md" : "");
-		if (form.from === key) {
-			itemDialog.value = false;
-			return;
-		}
-		if (state.value.entries.some((e) => e.path === key)) throw Error("该目录中已经存在同名内容");
-		if (form.from) await guardedApi("/move", "POST", { from: form.from, to: key });
-		else if (form.kind === "folder") await guardedApi("/folder", "POST", { path: key });
-		else
-			await guardedApi("/note", "PUT", {
-				path: key,
-				content: "# " + name + "\n\n",
-				modified: null,
-			});
-		const previous = selected.value?.path;
-		await load();
-		if (form.mode === "move") {
-			// 移动不改变当前浏览位置，仅在移动的是已打开内容时同步选中路径
-			if (form.kind === "note" && previous === form.from) {
+	try {
+		await act(async () => {
+			await flush();
+			const form = itemForm.value;
+			if (form.mode === "batch-move") {
+				await submitBatchMove(form);
+				return;
+			}
+			const name = form.mode === "move" ? (form.from.split("/").at(-1) || "").replace(/\.md$/i, "") : form.name.trim();
+			if (!name || /[\\/:*?"<>|]/.test(name) || name.startsWith(".")) throw Error("名称不能为空，且不能包含路径分隔符或特殊字符");
+			const key = (form.parent ? form.parent + "/" : "") + name + (form.kind === "note" ? ".md" : "");
+			if (form.from === key) {
+				itemDialog.value = false;
+				return;
+			}
+			if (state.value.entries.some((e) => e.path === key)) throw Error("该目录中已经存在同名内容");
+			if (form.from) await guardedApi("/move", "POST", { from: form.from, to: key });
+			else if (form.kind === "folder") await guardedApi("/folder", "POST", { path: key });
+			else
+				await guardedApi("/note", "PUT", {
+					path: key,
+					content: "# " + name + "\n\n",
+					modified: null,
+				});
+			const previous = selected.value?.path;
+			await load();
+			if (form.mode === "move") {
+				// 移动不改变当前浏览位置，仅在移动的是已打开内容时同步选中路径
+				if (form.kind === "note" && previous === form.from) {
+					await openNote(state.value.entries.find((e) => e.path === key));
+				} else if (form.kind === "folder" && previous?.startsWith(form.from + "/")) {
+					selected.value = null;
+					await openNote(state.value.entries.find((e) => e.path === key + previous.slice(form.from.length)));
+				}
+			} else if (form.kind === "note") {
+				selected.value = null;
 				await openNote(state.value.entries.find((e) => e.path === key));
-			} else if (form.kind === "folder" && previous?.startsWith(form.from + "/")) {
+				section.value = "all";
+				folder.value = form.parent;
+			} else if (form.from && previous?.startsWith(form.from + "/")) {
 				selected.value = null;
 				await openNote(state.value.entries.find((e) => e.path === key + previous.slice(form.from.length)));
 			}
-		} else if (form.kind === "note") {
-			selected.value = null;
-			await openNote(state.value.entries.find((e) => e.path === key));
-			section.value = "all";
-			folder.value = form.parent;
-		} else if (form.from && previous?.startsWith(form.from + "/")) {
-			selected.value = null;
-			await openNote(state.value.entries.find((e) => e.path === key + previous.slice(form.from.length)));
-		}
-		if (form.kind === "folder" && folder.value === form.from) folder.value = key;
-		itemDialog.value = false;
-		ElMessage.success(form.mode === "move" ? "已移动到新位置" : form.from ? "已更新名称与位置" : "创建成功");
-	});
-	itemBusy.value = false;
+			if (form.kind === "folder" && folder.value === form.from) folder.value = key;
+			itemDialog.value = false;
+			ElMessage.success(form.mode === "move" ? "已移动到新位置" : form.from ? "已更新名称与位置" : "创建成功");
+		});
+	} finally {
+		itemBusy.value = false;
+	}
 }
 async function removeItem(path) {
 	await act(async () => {
@@ -1411,6 +1915,89 @@ async function batchTrashAction(purge = false) {
 	});
 	trashBatchBusy.value = false;
 }
+function batchMoveNotes() {
+	if (!checkedNotePaths.value.length || itemBusy.value) return;
+	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
+	itemForm.value = { kind: "note", name: "", parent: "", from: "", paths: [...checkedNotePaths.value], mode: "batch-move" };
+	itemDialog.value = true;
+	navOpen.value = false;
+}
+async function submitBatchMove(form) {
+	const paths = Array.isArray(form.paths) ? [...form.paths] : [];
+	const parent = form.parent || "";
+	const planned = new Set();
+	const moved = new Map();
+	let skipped = 0,
+		failed = 0;
+	for (const path of paths) {
+		const key = (parent ? parent + "/" : "") + (path.split("/").at(-1) || "");
+		if (key === path) continue;
+		const occupied = state.value.entries.some((entry) => entry.path === key && !moved.has(entry.path));
+		if (planned.has(key) || occupied) {
+			skipped++;
+			continue;
+		}
+		planned.add(key);
+		try {
+			await guardedApi("/move", "POST", { from: path, to: key });
+			moved.set(path, key);
+		} catch (e) {
+			if (e.status === 401) throw e;
+			failed++;
+		}
+	}
+	const opened = selected.value?.path;
+	await load();
+	if (opened && moved.has(opened)) {
+		const entry = state.value.entries.find((item) => item.type === "note" && item.path === moved.get(opened));
+		if (entry) await openNote(entry);
+		else clearNote();
+	}
+	itemDialog.value = false;
+	selectionMode.value = false;
+	checkedNotePaths.value = [];
+	const summary = [`已移动 ${moved.size} 篇`];
+	if (skipped) summary.push(`跳过 ${skipped} 篇同名`);
+	if (failed) summary.push(`失败 ${failed} 篇`);
+	if (skipped || failed) ElMessage.warning(summary.join("，"));
+	else ElMessage.success(summary.join("，"));
+}
+async function batchDeleteNotes() {
+	if (!checkedNotePaths.value.length || itemBusy.value) return;
+	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
+	const paths = [...checkedNotePaths.value];
+	itemBusy.value = true;
+	try {
+		await act(async () => {
+			await ElMessageBox.confirm(`将选中的 ${paths.length} 篇笔记移入回收站，可在回收站中恢复。`, "移入回收站", {
+				type: "warning",
+				confirmButtonText: "移入回收站",
+				cancelButtonText: "取消",
+			});
+			await flush();
+			const opened = selected.value?.path;
+			let done = 0,
+				failed = 0;
+			for (const path of paths) {
+				try {
+					await guardedApi("/delete", "POST", { path });
+					done++;
+				} catch (e) {
+					if (e.status === 401) throw e;
+					failed++;
+				}
+			}
+			if (paths.includes(opened)) clearNote();
+			await load();
+			selectionMode.value = false;
+			checkedNotePaths.value = [];
+			if (failed) ElMessage.warning(`已移入回收站 ${done} 篇，${failed} 篇未完成`);
+			else ElMessage.success(`已移入回收站 ${done} 篇笔记`);
+		});
+	} finally {
+		itemBusy.value = false;
+	}
+}
 async function backup() {
 	backupBusy.value = true;
 	await act(async () => {
@@ -1482,9 +2069,10 @@ function clearSearch() {
 	searchInput.value?.blur?.();
 }
 function focusNote(index) {
-	if (!notes.value.length) return;
-	activeNoteIndex.value = Math.min(Math.max(index, 0), notes.value.length - 1);
-	const path = notes.value[activeNoteIndex.value]?.path;
+	if (!visualNotes.value.length) return;
+	const nextIndex = Math.min(Math.max(index, 0), visualNotes.value.length - 1);
+	const path = visualNotes.value[nextIndex]?.path;
+	activeNotePath.value = path;
 	if (!path) return;
 	nextTick(() => {
 		const card = document.querySelector(`.note-card[data-path="${CSS.escape(path)}"]`);
@@ -1496,11 +2084,33 @@ function focusNote(index) {
 function onNotesKeydown(e) {
 	if (section.value === "trash") return;
 	if (e.target?.closest?.("input, textarea")) return;
-	const note = notes.value[activeNoteIndex.value];
+	const note = notes.value.find((item) => item.path === activeNotePath.value);
+	if (selectionMode.value) {
+		if (e.key === "Enter") {
+			if (!note) return;
+			e.preventDefault();
+			toggleNoteSelection(note.path);
+			return;
+		}
+		if (e.key === "Escape") {
+			e.preventDefault();
+			activeNotePath.value = "";
+			exitSelectionMode();
+			e.currentTarget?.focus?.();
+			return;
+		}
+		if (e.key === "F2" || e.key === "Delete") {
+			e.preventDefault();
+			return;
+		}
+	}
 	if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-		if (!notes.value.length) return;
+		if (!visualNotes.value.length) return;
 		e.preventDefault();
-		focusNote(activeNoteIndex.value + (e.key === "ArrowDown" ? 1 : -1));
+		const delta = e.key === "ArrowDown" ? 1 : -1;
+		const current = visualNotes.value.findIndex((item) => item.path === activeNotePath.value);
+		if (current < 0) focusNote(delta > 0 ? 0 : visualNotes.value.length - 1);
+		else focusNote(current + delta);
 	} else if (e.key === "Enter") {
 		if (!note) return;
 		e.preventDefault();
@@ -1514,14 +2124,25 @@ function onNotesKeydown(e) {
 		e.preventDefault();
 		act(() => removeItem(note.path));
 	} else if (e.key === "Escape") {
-		activeNoteIndex.value = -1;
+		activeNotePath.value = "";
 		e.currentTarget?.focus?.();
 	}
 }
 watch([() => notes.value.length, section, folder], () => {
-	activeNoteIndex.value = -1;
+	activeNotePath.value = "";
 });
+function hasVisibleOverlay() {
+	return Array.from(document.querySelectorAll(".el-overlay")).some((element) => {
+		const style = getComputedStyle(element);
+		return style.display !== "none" && style.visibility !== "hidden" && element.getBoundingClientRect().height > 0;
+	});
+}
 function keydown(e) {
+	if (selectionMode.value && e.key === "Escape" && !navOpen.value && !itemDialog.value && !listOptionsOpen.value && !contextMenu.value && !hasVisibleOverlay()) {
+		e.preventDefault();
+		exitSelectionMode();
+		return;
+	}
 	if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
 		e.preventDefault();
 		if (isMobile.value) mobilePane.value = "list";
@@ -1699,9 +2320,18 @@ onBeforeUnmount(() => {
 			</div>
 			<el-button type="primary" :icon="Plus" class="new-note-button" @click="newItem('note')">新建笔记</el-button>
 			<div class="sidebar-library">
+				<div class="folder-tools">
+					<el-input v-model="folderQuery" class="folder-search" size="small" :prefix-icon="Search" clearable placeholder="搜索文件夹与笔记" aria-label="搜索文件夹与笔记" @keydown.esc="clearFolderSearch" />
+					<el-tooltip content="全部展开" placement="top">
+						<el-button class="folder-tool" text :icon="Expand" @click="expandAllFolders" aria-label="全部展开" />
+					</el-tooltip>
+					<el-tooltip content="全部收起" placement="top">
+						<el-button class="folder-tool" text :icon="Fold" @click="collapseAllFolders" aria-label="全部收起" />
+					</el-tooltip>
+				</div>
 				<div class="library-navigation">
 					<el-menu :default-active="folder ? 'folder' : section" @select="(key) => act(() => choose(key))">
-						<el-menu-item index="all">
+						<el-menu-item index="all" :class="{ 'is-drop-target': noteDropTarget === '' && !!draggingNotePath }" @dragover="onRootDragOver" @dragleave="onRootDragLeave" @drop.prevent="dropNoteOnRoot">
 							<el-icon><Document /></el-icon>
 							<span>全部笔记</span>
 							<span class="nav-count">{{ noteCount }}</span>
@@ -1709,13 +2339,15 @@ onBeforeUnmount(() => {
 					</el-menu>
 				</div>
 				<el-scrollbar class="folder-scroll">
-					<el-tree v-if="folders.length" :data="tree" :indent="12" node-key="path" :current-node-key="folder" highlight-current default-expand-all :expand-on-click-node="false" @node-click="(node) => act(() => openFolder(node.path))">
+					<el-tree v-if="folders.length" ref="folderTreeRef" :key="treeKey" :data="tree" :indent="12" node-key="path" :current-node-key="folder" highlight-current :default-expanded-keys="expandedKeys" :expand-on-click-node="false" :filter-node-method="treeFilterMethod" :draggable="!isMobile" :allow-drag="allowFolderDrag" :allow-drop="allowFolderDrop" @node-click="openFolderTreeNode" @node-expand="handleNodeExpand" @node-collapse="handleNodeCollapse" @node-drop="handleFolderDrop">
 						<template #default="{ data }">
-							<div class="tree-row" @contextmenu="openContextMenu($event, 'folder', data.path)">
-								<el-icon><FolderOpened v-if="folder === data.path" /> <Folder v-else /></el-icon>
+							<div class="tree-row" :class="{ 'is-note': data.type === 'note', 'is-active-note': data.type === 'note' && data.path === activeNoteTreePath, 'is-ancestor': data.type === 'folder' && isNoteAncestor(data.path), 'is-drop-target': data.type === 'folder' && noteDropTarget === data.path }" @contextmenu="openFolderTreeMenu($event, data)" @dragover="onFolderDragOver($event, data)" @dragleave="onFolderDragLeave($event, data)" @drop.prevent="dropNoteOnFolder($event, data)">
+								<el-icon v-if="data.type === 'note'" class="tree-note-icon"><Document /></el-icon>
+								<el-icon v-else><FolderOpened v-if="folder === data.path" /> <Folder v-else /></el-icon>
 								<span>{{ data.label }}</span>
-								<el-icon v-if="data.protected" :title="data.locked ? '已锁定' : '已解锁'"><Lock /></el-icon>
-								<el-dropdown trigger="click" @command="(cmd) => folderCommand(cmd, data.path)">
+								<span v-if="data.type === 'folder' && data.noteCount" class="tree-count">{{ data.noteCount }}</span>
+								<el-icon v-if="data.type === 'folder' && data.protected" :title="data.locked ? '已锁定' : '已解锁'"><Lock /></el-icon>
+								<el-dropdown v-if="data.type === 'folder'" trigger="click" @command="(cmd) => folderCommand(cmd, data.path)">
 									<el-button class="tree-more" text :icon="MoreFilled" @click.stop aria-label="文件夹操作" />
 									<template #dropdown>
 										<el-dropdown-menu>
@@ -1726,7 +2358,8 @@ onBeforeUnmount(() => {
 							</div>
 						</template>
 					</el-tree>
-					<div v-if="!folders.length" class="folder-empty">
+					<div v-if="folderSearchEmpty" class="folder-empty">没有匹配的目录</div>
+					<div v-else-if="!folders.length" class="folder-empty">
 						还没有文件夹
 						<br />
 						<el-button link type="primary" @click="newItem('folder')">创建一个文件夹</el-button>
@@ -1752,25 +2385,59 @@ onBeforeUnmount(() => {
 				<el-tooltip content="刷新列表">
 					<el-button text :icon="Refresh" class="list-toolbar-button" @click="refresh" aria-label="刷新列表" />
 				</el-tooltip>
-				<el-popover v-if="section !== 'trash' && !folderUnlock" v-model:visible="listOptionsOpen" trigger="click" placement="bottom-end" :width="180" popper-class="note-list-options-popper">
+				<el-tooltip v-if="isMobile && section !== 'trash' && !folderUnlock" :content="selectionMode ? '退出选择' : '批量选择'">
+					<el-button text :icon="Check" class="list-toolbar-button" :aria-label="selectionMode ? '退出选择' : '批量选择'" @click="selectionMode ? exitSelectionMode() : enterSelectionMode()" />
+				</el-tooltip>
+				<el-popover v-if="section !== 'trash' && !folderUnlock" v-model:visible="listOptionsOpen" trigger="click" placement="bottom-end" :width="200" popper-class="note-list-options-popper">
 					<template #reference>
 						<el-button text :icon="Operation" class="list-options-button" aria-label="笔记列表显示和排序设置" :aria-expanded="listOptionsOpen" />
 					</template>
 					<div class="list-options-menu" role="menu">
+						<div class="list-options-title">列表密度</div>
+						<button type="button" class="list-option-item" role="menuitemradio" :aria-checked="listView === 'compact'" @click="selectListOption('view:compact')">紧凑 <el-icon v-if="listView === 'compact'"><Check /></el-icon></button>
+						<button type="button" class="list-option-item" role="menuitemradio" :aria-checked="listView === 'comfortable'" @click="selectListOption('view:comfortable')">舒适 <el-icon v-if="listView === 'comfortable'"><Check /></el-icon></button>
+						<div class="list-options-divider" role="separator">
+						</div>
 						<div class="list-options-title">排序方式</div>
 						<button v-for="option in sortOptions" :key="option.key" type="button" class="list-option-item" :class="{ active: sort === option.key }" role="menuitemradio" :aria-checked="sort === option.key" @click="selectListOption('sort:' + option.key)">{{ option.label }} <el-icon><component :is="sortDirection === 'asc' ? ArrowUp : ArrowDown" v-if="sort === option.key" /></el-icon></button>
 						<div class="list-options-divider" role="separator">
 						</div>
-						<button type="button" class="list-option-item" role="menuitemcheckbox" :aria-checked="showListDates" @click="selectListOption('dates')">显示日期 <el-icon><Check v-if="showListDates" /></el-icon></button>
+						<button type="button" class="list-option-item" role="menuitemcheckbox" :aria-checked="showListDates" @click="selectListOption('dates')">显示所在文件夹 <el-icon><Check v-if="showListDates" /></el-icon></button>
+						<button type="button" class="list-option-item" role="menuitemcheckbox" :aria-checked="groupDates" :disabled="!isDateSort" @click="selectListOption('group')">按日期分组 <el-icon><Check v-if="groupDates" /></el-icon></button>
+						<p v-if="!isDateSort" class="list-option-hint">仅按修改/创建时间排序可用</p>
+						<div class="list-options-divider" role="separator">
+						</div>
+						<div class="list-options-title">筛选</div>
+						<button type="button" class="list-option-item" role="menuitemcheckbox" :aria-checked="onlyFavorites" @click="selectListOption('favorites')">仅收藏 <el-icon><Check v-if="onlyFavorites" /></el-icon></button>
+						<button type="button" class="list-option-item" role="menuitemcheckbox" :aria-checked="includeChildren" @click="selectListOption('children')">包含子文件夹 <el-icon><Check v-if="includeChildren" /></el-icon></button>
 					</div>
 				</el-popover>
 			</div>
 			<header class="list-header">
 				<div>
 					<h2>{{ sectionTitle }}</h2>
+					<span v-if="filterScopeText" class="list-scope">{{ filterScopeText }}</span>
 				</div>
 				<span v-if="!folderUnlock" class="list-meta">{{ section === "trash" ? state.trash.length : notes.length }} 篇 {{ section === "trash" ? "已删除内容" : "笔记" }}</span>
+				<el-button v-if="selectionMode" class="list-select-button" text size="small" @click="exitSelectionMode">完成</el-button>
+				<el-button v-else-if="section !== 'trash' && !folderUnlock" class="list-select-button" text size="small" @click="enterSelectionMode">选择</el-button>
 			</header>
+			<div v-if="hasActiveFilters && section !== 'trash'" class="list-filter-bar">
+				<span v-for="chip in activeFilterChips" :key="chip" class="list-filter-chip">{{ chip }}</span>
+				<el-button link type="primary" class="clear-filters" @click="clearFilters">清除筛选</el-button>
+			</div>
+			<div v-if="selectionMode && section !== 'trash' && !folderUnlock" class="trash-batch-toolbar note-batch-toolbar">
+				<div class="trash-batch-selection">
+					<el-checkbox :model-value="allNotesChecked" :indeterminate="someNotesChecked" :disabled="itemBusy" @change="selectAllNotes">全选</el-checkbox>
+					<span>已选 {{ checkedNotePaths.length }} 篇</span>
+				</div>
+				<div class="trash-batch-actions">
+					<el-button size="small" link type="primary" :icon="FolderOpened" :disabled="!checkedNotePaths.length || itemBusy" @click="batchMoveNotes">移动</el-button>
+					<el-button size="small" link type="danger" :icon="Delete" :disabled="!checkedNotePaths.length || itemBusy" @click="batchDeleteNotes">移入回收站</el-button>
+					<el-button size="small" link :disabled="itemBusy" @click="exitSelectionMode">取消</el-button>
+				</div>
+				<span v-if="itemBusy" class="trash-batch-progress">正在处理，请稍候…</span>
+			</div>
 			<div v-if="section === 'trash' && state.trash.length" class="trash-batch-toolbar">
 				<div class="trash-batch-selection">
 					<el-checkbox :model-value="allTrashChecked" :indeterminate="someTrashChecked" :disabled="trashBatchBusy" @change="selectAllTrash">全选</el-checkbox>
@@ -1825,29 +2492,39 @@ onBeforeUnmount(() => {
 					</div>
 				</template>
 				<template v-else>
-					<div v-for="note in notes" :key="note.path" class="note-card" :class="{ selected: (lockView?.path || selected?.path) === note.path, 'keyboard-active': activeNoteIndex === notes.indexOf(note) }" role="button" tabindex="0" :data-path="note.path" @click="act(() => openNote(note))" @focus="activeNoteIndex = notes.indexOf(note)" @contextmenu="openContextMenu($event, 'note', note.path)">
-						<div class="note-card-heading">
-							<span class="markdown-file-icon" aria-hidden="true">M</span>
-							<strong :title="noteName(note.path)">{{ noteName(note.path) }}</strong>
-							<el-icon v-if="note.protected" :title="note.locked ? '已锁定，点击输入密码' : '已解锁'"><Lock /></el-icon>
-							<el-icon v-if="state.favorites.includes(note.path)" class="star-icon"><StarFilled /></el-icon>
-							<el-dropdown trigger="click" class="note-card-more-dropdown" @command="(command) => noteCardCommand(note, command)">
-								<el-button class="note-card-more" text :icon="MoreFilled" aria-label="笔记操作" @click.stop @mousedown.stop />
-								<template #dropdown>
-									<el-dropdown-menu>
-										<el-dropdown-item v-for="item in noteMenuItems(note)" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided" :class="{ 'folder-menu-danger': item.danger, 'note-favorite-menu-active': item.favorited }">{{ item.label }}</el-dropdown-item>
-									</el-dropdown-menu>
-								</template>
-							</el-dropdown>
+					<template v-for="row in listRows" :key="row.type === 'group' ? 'group:' + row.key : row.note.path">
+						<div v-if="row.type === 'group'" class="note-group-header">
+							<span>{{ row.label }}</span>
+							<span class="note-group-count">{{ row.count }}</span>
 						</div>
-						<div v-if="showListDates" class="note-card-footer">
-							<span>{{ new Date(note.modified).toLocaleDateString() }}</span>
-							<span v-if="note.path.includes('/')">{{ note.path.slice(0, note.path.lastIndexOf("/")) }}</span>
+						<div v-else class="note-card" :class="{ selected: (lockView?.path || selected?.path) === row.note.path, 'keyboard-active': activeNotePath === row.note.path, 'is-checked': checkedNotePaths.includes(row.note.path) }" role="button" tabindex="0" :data-path="row.note.path" :draggable="!isMobile && !selectionMode" @click="selectionMode ? toggleNoteSelection(row.note.path) : act(() => openNote(row.note))" @focus="activeNotePath = row.note.path" @contextmenu="openContextMenu($event, 'note', row.note.path)" @dragstart="startNoteDrag($event, row.note)" @dragend="endNoteDrag">
+							<div class="note-card-heading">
+								<el-checkbox v-if="selectionMode" class="note-item-checkbox" :model-value="checkedNotePaths.includes(row.note.path)" :aria-label="'选择 ' + row.note.name" @click.stop @change="toggleNoteSelection(row.note.path)" />
+								<span class="markdown-file-icon" aria-hidden="true">M</span>
+								<strong :title="row.note.name">{{ row.note.name }}</strong>
+								<el-icon v-if="row.note.protected" :title="row.note.locked ? '已锁定，点击输入密码' : '已解锁'"><Lock /></el-icon>
+								<el-icon v-if="state.favorites.includes(row.note.path)" class="star-icon"><StarFilled /></el-icon>
+								<el-dropdown trigger="click" class="note-card-more-dropdown" @command="(command) => noteCardCommand(row.note, command)">
+									<el-button class="note-card-more" text :icon="MoreFilled" aria-label="笔记操作" @click.stop @mousedown.stop />
+									<template #dropdown>
+										<el-dropdown-menu>
+											<el-dropdown-item v-for="item in noteMenuItems(row.note)" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided" :class="{ 'folder-menu-danger': item.danger, 'note-favorite-menu-active': item.favorited }">{{ item.label }}</el-dropdown-item>
+										</el-dropdown-menu>
+									</template>
+								</el-dropdown>
+							</div>
+							<p v-if="listView === 'comfortable'" class="note-card-excerpt">{{ row.note.excerpt || "空白笔记" }}</p>
+							<div class="note-card-footer">
+								<span class="note-card-time">{{ row.note.relativeModified }}</span>
+								<span class="note-card-chars">{{ row.note.chars === null ? "—" : row.note.chars + " 字" }}</span>
+								<span v-if="showListDates && row.note.path.includes('/')" class="note-card-folder" :title="parentPath(row.note.path)">{{ parentPath(row.note.path) }}</span>
+							</div>
 						</div>
-					</div>
+					</template>
 				</template>
-				<el-empty v-if="!(section === 'trash' ? state.trash.length : notes.length)" :image-size="75" :description="query ? '没有找到匹配的笔记' : '没有笔记'">
-					<el-button v-if="section === 'all' && !query" type="primary" plain :icon="Plus" @click="newItem('note')">新建笔记</el-button>
+				<el-empty v-if="!(section === 'trash' ? state.trash.length : notes.length)" :image-size="75" :description="emptyListText">
+					<el-button v-if="hasActiveFilters && section !== 'trash'" @click="clearFilters">清除筛选</el-button>
+					<el-button v-if="section === 'all' && !hasActiveFilters" type="primary" plain :icon="Plus" @click="newItem('note')">新建笔记</el-button>
 				</el-empty>
 			</el-scrollbar>
 			<footer class="list-footer">
@@ -1893,12 +2570,12 @@ onBeforeUnmount(() => {
 					</div>
 				</header>
 				<div class="markdown-area">
-					<MarkdownEditor v-if="mode === 'edit'" :key="editorSession" ref="editorRef" :model-value="content" :title="title" :meta-updated="docUpdatedAt" :word-count="content.length" :save-status="saveStatus" :upload-image="uploadEditorImage" :upload-file="uploadEditorFile" placeholder="正文从这里开始，输入 / 可插入标题、表格、代码块等内容" @update:model-value="updateContent" @update:title="updateTitle" @title-commit="act(flush)" @title-enter="enterBody" @request-attachment="attachmentDialog = true" />
+					<MarkdownEditor v-if="mode === 'edit'" :key="editorSession" ref="editorRef" :model-value="content" :title="title" :meta-updated="docUpdatedAt" :word-count="noteChars" :save-status="saveStatus" :upload-image="uploadEditorImage" :upload-file="uploadEditorFile" placeholder="正文从这里开始，输入 / 可插入标题、表格、代码块等内容" @update:model-value="updateContent" @update:title="updateTitle" @title-commit="act(flush)" @title-enter="enterBody" @request-attachment="attachmentDialog = true" />
 					<div v-else class="preview-doc">
 						<h1 class="editor-title-display">{{ title.trim() || "无标题" }}</h1>
 						<div class="editor-title-meta">
 							<span v-if="docUpdatedAt">{{ docUpdatedAt }}</span>
-							<span>{{ content.length }} 字</span>
+							<span>{{ noteChars }} 字</span>
 							<span v-if="todoStats.total">待办 {{ todoStats.checked }} / {{ todoStats.total }}</span>
 							<span v-if="saveStatus">{{ saveStatus }}</span>
 						</div>
@@ -1953,9 +2630,12 @@ onBeforeUnmount(() => {
 		</main>
 	</div>
 	<ContextMenu v-if="contextMenu" :key="contextMenu.id" :x="contextMenu.x" :y="contextMenu.y" :items="contextItems" @select="contextCommand" @close="contextMenu = null" />
-	<el-dialog v-model="itemDialog" :title="itemForm.mode === 'rename' ? '重命名' : itemForm.mode === 'move' ? '移动到' : itemForm.kind === 'note' ? '新建笔记' : '新建文件夹'" width="460px" :close-on-click-modal="!itemBusy">
+	<el-dialog v-model="itemDialog" :title="itemForm.mode === 'rename' ? '重命名' : itemForm.mode === 'move' ? '移动到' : itemForm.mode === 'batch-move' ? '批量移动笔记' : itemForm.kind === 'note' ? '新建笔记' : '新建文件夹'" width="460px" :close-on-click-modal="!itemBusy">
 		<el-form @keydown="submitFormOnEnter" id="note-item-form" label-position="top" :disabled="itemBusy" @submit.prevent="submitItem">
-			<el-form-item v-if="itemForm.mode === 'move'" label="名称">
+			<el-form-item v-if="itemForm.mode === 'batch-move'" label="已选笔记">
+				<span class="item-readonly-text">共 {{ itemForm.paths.length }} 篇笔记</span>
+			</el-form-item>
+			<el-form-item v-else-if="itemForm.mode === 'move'" label="名称">
 				<span class="item-readonly-text">{{ itemForm.name }}</span>
 			</el-form-item>
 			<el-form-item v-else :label="itemForm.kind === 'note' ? '笔记名称' : '文件夹名称'">
@@ -1968,7 +2648,7 @@ onBeforeUnmount(() => {
 			<el-form-item v-if="itemForm.mode === 'rename'" label="保存位置">
 				<span class="item-readonly-text">{{ itemForm.parent || "根目录" }}</span>
 			</el-form-item>
-			<el-form-item v-else label="保存位置">
+			<el-form-item v-else :label="itemForm.mode === 'batch-move' ? '目标文件夹' : '保存位置'">
 				<el-select v-model="itemForm.parent" :empty-values="[null, undefined]" style="width: 100%">
 					<el-option label="根目录" value="" />
 					<el-option v-for="f in destinations" :key="f.path" :label="f.path" :value="f.path" />
@@ -1978,7 +2658,7 @@ onBeforeUnmount(() => {
 		<el-alert v-if="error" :title="error" type="error" :closable="false" />
 		<template #footer>
 			<el-button @click="itemDialog = false">取消</el-button>
-			<el-button type="primary" :loading="itemBusy" native-type="submit" form="note-item-form">{{ itemForm.mode === "create" ? "创建" : itemForm.mode === "move" ? "移动" : "保存" }}</el-button>
+			<el-button type="primary" :loading="itemBusy" native-type="submit" form="note-item-form">{{ itemForm.mode === "create" ? "创建" : itemForm.mode === "move" || itemForm.mode === "batch-move" ? "移动" : "保存" }}</el-button>
 		</template>
 	</el-dialog>
 	<el-dialog v-model="exportDialog" title="导出为" width="420px" :close-on-click-modal="!exportBusy" :close-on-press-escape="!exportBusy" :show-close="!exportBusy">
@@ -2090,8 +2770,9 @@ onBeforeUnmount(() => {
 			<el-button type="primary" :loading="backupBusy" @click="backup">立即备份</el-button>
 		</div>
 		<el-divider content-position="left">登录密码</el-divider>
-		<p class="account-caption">修改登录密码后，需要重新登录。</p>
+		<p class="account-caption">{{ state.nasUserId ? "修改后需要重新登录；也可以取消登录密码，之后使用飞牛账号登录。" : "修改登录密码后，需要重新登录。" }}</p>
 		<el-button @click="openPasswordDialog">修改登录密码</el-button>
+		<el-button v-if="state.nasUserId && state.user?.loginPasswordConfigured" link type="primary" @click="openRemoveLoginPassword">取消登录密码</el-button>
 		<el-divider content-position="left">账号阅读密码</el-divider>
 		<p class="lock-description">{{ state.user?.accessPasswordConfigured ? "已设置，所有加锁笔记和文件夹共用。" : "尚未设置，首次加锁时设置一次即可。" }}</p>
 		<el-button @click="configureReadingPassword(false)">{{ state.user?.accessPasswordConfigured ? "修改阅读密码" : "设置阅读密码" }}</el-button>
@@ -2115,6 +2796,19 @@ onBeforeUnmount(() => {
 		<template #footer>
 			<el-button :disabled="passwordBusy" @click="passwordDialog = false">取消</el-button>
 			<el-button type="primary" :loading="passwordBusy" native-type="submit" form="login-password-form">保存登录密码</el-button>
+		</template>
+	</el-dialog>
+	<el-dialog align-center v-model="removeLoginDialog" title="取消登录密码" width="440px" :close-on-click-modal="false" :close-on-press-escape="!removeLoginBusy" :show-close="!removeLoginBusy" @closed="removeLoginForm = ''; removeLoginError = ''">
+		<p class="lock-description">取消后，当前笔记空间不再保留登录密码，将通过飞牛账号登录。请输入当前登录密码以确认。</p>
+		<el-form @keydown="submitFormOnEnter" id="remove-login-form" label-position="top" :disabled="removeLoginBusy" @submit.prevent="submitRemoveLoginPassword">
+			<el-form-item label="当前登录密码">
+				<el-input v-model="removeLoginForm" type="password" show-password autocomplete="current-password" maxlength="20" />
+			</el-form-item>
+			<el-alert v-if="removeLoginError" :title="removeLoginError" type="error" :closable="false" />
+		</el-form>
+		<template #footer>
+			<el-button :disabled="removeLoginBusy" @click="removeLoginDialog = false">取消</el-button>
+			<el-button type="primary" :loading="removeLoginBusy" native-type="submit" form="remove-login-form">确认取消登录密码</el-button>
 		</template>
 	</el-dialog>
 	<el-dialog align-center v-model="lockDialog" :title="!state.user?.accessPasswordConfigured ? '设置账号阅读密码' : readingReset ? '重设账号阅读密码' : '修改账号阅读密码'" width="440px" :close-on-click-modal="false" :show-close="!lockBusy">

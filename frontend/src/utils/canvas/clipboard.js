@@ -12,13 +12,13 @@ function collectSelection(doc, nodeIds, edgeIds) {
 	const set = new Set(nodeIds || []);
 	const queue = [...set]
 		.map(id => (doc.nodes || []).find(node => node.id === id))
-		.filter(node => node && (node.type === 'group' || node.type === 'lane'));
+		.filter(node => node && (node.type === 'group' || node.type === 'lane' || node.type === 'section'));
 	while (queue.length) {
 		const parent = queue.shift();
 		for (const node of doc.nodes || []) {
 			if (node.parentId === parent.id && !set.has(node.id)) {
 				set.add(node.id);
-				if (node.type === 'group' || node.type === 'lane') queue.push(node);
+				if (node.type === 'group' || node.type === 'lane' || node.type === 'section') queue.push(node);
 			}
 		}
 	}

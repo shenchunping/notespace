@@ -703,34 +703,63 @@ function scalePathData(data, sx, sy) {
 function stencilGeometry(stencil, w, h, id) {
 	const sx = w / stencil.w;
 	const sy = h / stencil.h;
-	const lines = (stencil.scene || []).map((data) => scalePathData(data, sx, sy));
+	const sceneLines = (stencil.scene || []).map((data) => scalePathData(data, sx, sy));
+	const fills = (stencil.fills || []).map((data) => scalePathData(data, sx, sy));
+	// 内部线与填充区统一按节点尺寸缩放，避免各分支重复处理。
+	const decorate = (geometry) => ({
+		...geometry,
+		lines: [...(geometry.lines || []), ...sceneLines],
+		...(fills.length ? { fills } : {})
+	});
 	const outline = stencil.outline;
-	if (!outline || outline.hidden) return { kind: 'path', d: '', lines };
+	if (!outline || outline.hidden) return decorate({ kind: 'path', d: '' });
 	if (outline.type === 'rect') {
 		const radius = (outline.r || 0) * Math.min(sx, sy);
-		return { kind: 'path', d: radius > 0 ? roundRectPath(w, h, radius) : rectPath(w, h), lines };
+		return decorate({ kind: 'path', d: radius > 0 ? roundRectPath(w, h, radius) : rectPath(w, h) });
 	}
 	if (outline.type === 'ellipse')
-		return {
+		return decorate({
 			kind: 'ellipse',
 			cx: outline.cx * sx,
 			cy: outline.cy * sy,
 			rx: outline.rx * sx,
-			ry: outline.ry * sy,
-			lines
-		};
+			ry: outline.ry * sy
+		});
 	if (outline.type === 'polygon')
-		return { kind: 'path', d: polygonPath(outline.points.map(([x, y]) => [x * sx, y * sy])), lines };
-	if (outline.type === 'path') return { kind: 'path', d: scalePathData(outline.d, sx, sy), lines };
+		return decorate({ kind: 'path', d: polygonPath(outline.points.map(([x, y]) => [x * sx, y * sy])) });
+	if (outline.type === 'path') return decorate({ kind: 'path', d: scalePathData(outline.d, sx, sy) });
 	const build = FN_OUTLINES[id];
-	const geometry = build ? build(w, h) : { kind: 'path', d: rectPath(w, h) };
-	return { ...geometry, lines: [...(geometry.lines || []), ...lines] };
+	return decorate(build ? build(w, h) : { kind: 'path', d: rectPath(w, h) });
 }
 
-export function shapePath(shape, w, h) {
+// 矩形类形状：可安全用 style.radius 覆盖圆角，其他轮廓不受影响。
+const RADIUS_SHAPES = new Set(['rect', 'rounded-rect', 'process']);
+
+export function shapeSupportsRadius(shape) {
+	const id = ALIASES[shape] || String(shape || '');
+	return RADIUS_SHAPES.has(id);
+}
+
+// 支持 --- 分栏的形状：内部只有横向分区线，可按文本段落重新分配空间。
+const SECTION_SHAPES = new Set(['class', 'interface', 'object', 'simple-class', 'er-entity', 'weak-entity']);
+
+export function shapeSupportsSections(shape) {
+	const id = ALIASES[shape] || String(shape || '');
+	return SECTION_SHAPES.has(id);
+}
+
+export function shapePath(shape, w, h, radius) {
 	const { w: width, h: height } = sizeOf(w, h);
 	const id = ALIASES[shape] || String(shape || 'rect');
 	const stencil = YUQUE_STENCILS[id];
+	if (radius !== undefined && RADIUS_SHAPES.has(id)) {
+		const max = Math.min(width, height) / 2;
+		const r = Math.min(Math.max(0, Number(radius) || 0), max);
+		const lines = stencil
+			? (stencil.scene || []).map((data) => scalePathData(data, width / stencil.w, height / stencil.h))
+			: [];
+		return { kind: 'path', d: r > 0 ? roundRectPath(width, height, r) : rectPath(width, height), lines };
+	}
 	if (stencil) return stencilGeometry(stencil, width, height, id);
 	const build = GEOMETRY[shape] || GEOMETRY.rect;
 	return build(width, height);
@@ -744,15 +773,41 @@ export function shapeIcon(id) {
 }
 
 // ---------- 图形清单（与语雀面板一致） ----------
+// 分类键对应语雀形状的 group，数组顺序即面板 Tab 顺序。
+const SHAPE_CATEGORIES = [
+	{ key: 'basic', label: '基础图形' },
+	{ key: 'container', label: '容器' },
+	{ key: 'flowchart', label: '流程图' },
+	{ key: 'DSL', label: 'Smart' },
+	{ key: 'UML', label: 'UML' },
+	{ key: 'uml-sequence', label: 'UML 时序图' },
+	{ key: 'uml-state', label: 'UML 状态图' },
+	{ key: 'dfd', label: '数据流图' },
+	{ key: 'ER', label: 'ER' },
+	{ key: 'other', label: '其他' }
+];
+
+const CATEGORY_ORDER = new Map(SHAPE_CATEGORIES.map((category, index) => [category.key, index]));
+const CATEGORY_LABELS = new Map(SHAPE_CATEGORIES.map((category) => [category.key, category.label]));
+
 function buildGroups() {
-	return YUQUE_CATALOG.map((entry) => ({
-		tab: entry.tab,
-		group: entry.tab,
-		items: entry.ids.map((id) => {
-			const stencil = YUQUE_STENCILS[id];
-			return { id, label: stencil.label, w: stencil.w, h: stencil.h };
-		})
-	}));
+	return YUQUE_CATALOG.map((entry) => {
+		const items = entry.ids
+			.map((id) => {
+				const stencil = YUQUE_STENCILS[id];
+				if (!stencil) return null;
+				return { id, label: stencil.label, w: stencil.w, h: stencil.h };
+			})
+			.filter(Boolean);
+		const key = YUQUE_STENCILS[entry.ids[0]]?.group || entry.tab;
+		return { tab: CATEGORY_LABELS.get(key) || entry.tab, group: key, items };
+	})
+		.filter((group) => group.items.length)
+		.sort(
+			(first, second) =>
+				(CATEGORY_ORDER.get(first.group) ?? Number.MAX_SAFE_INTEGER) -
+				(CATEGORY_ORDER.get(second.group) ?? Number.MAX_SAFE_INTEGER)
+		);
 }
 
 export const BOARD_SHAPES = buildGroups();

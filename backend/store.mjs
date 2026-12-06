@@ -55,7 +55,7 @@ export async function scan(root, dir = "", options = {}) {
       result.push({
         path: key,
         type: "note",
-        modified: stat.mtimeMs,
+        modified: Math.round(stat.mtimeMs),
         created: options.createdAt?.(key, stat.birthtimeMs || stat.ctimeMs) ?? (stat.birthtimeMs || stat.ctimeMs),
         size: stat.size,
         ...access,

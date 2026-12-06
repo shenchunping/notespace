@@ -16,12 +16,22 @@ export const ZOOM_MAX = 4;
 export const GRID_SIZE = 8;
 export const NODE_ANCHORS = ['n', 'e', 's', 'w', 'ne', 'se', 'sw', 'nw'];
 
+// 画板/流程图的默认页面背景；grid 取 'dot' | 'line' | 'none'。
+export const DEFAULT_BOARD_BACKGROUND = {
+	grid: 'dot',
+	color: '#fafbfc',
+	gridColor: '#d9dedb',
+	snap: true
+};
+
 export const CANVAS_LIMITS = {
 	sourceBytes: 2 * 1024 * 1024,
 	nodes: 2000,
 	edges: 4000,
 	penPoints: 20000
 };
+
+export const DEFAULT_LINE_HEIGHT = 1.4;
 
 export const DEFAULT_NODE_STYLE = {
 	fill: '#ffffff',
@@ -36,10 +46,30 @@ export const DEFAULT_NODE_STYLE = {
 	align: 'center',
 	valign: 'middle',
 	opacity: 1,
-	shadow: false
+	shadow: false,
+	highlight: '',
+	lineHeight: DEFAULT_LINE_HEIGHT
 };
 
 export const STICKY_COLORS = ['#fff3b0', '#ffd6a5', '#caffbf', '#9bf6ff', '#bdb2ff'];
+
+// 便签预设：fill 为底色，color 为对应可读的文字色，深浅色模式共用。
+export const STICKY_PRESETS = [
+	{ id: 'yellow', label: '柠檬黄', fill: '#fff3b0', color: '#5c4400' },
+	{ id: 'orange', label: '杏橙', fill: '#ffd6a5', color: '#6b3d00' },
+	{ id: 'green', label: '薄荷绿', fill: '#caffbf', color: '#1f5a23' },
+	{ id: 'cyan', label: '天空蓝', fill: '#9bf6ff', color: '#0b4a55' },
+	{ id: 'purple', label: '淡紫', fill: '#bdb2ff', color: '#382a7a' },
+	{ id: 'pink', label: '樱粉', fill: '#ffc2d4', color: '#6d1f38' },
+	{ id: 'blue', label: '灰蓝', fill: '#d7e3f4', color: '#2b3d57' },
+	{ id: 'sand', label: '米灰', fill: '#e9e5dc', color: '#4a4436' }
+];
+
+export const STICKY_SIZE_PRESETS = [
+	{ id: 's', label: 'S', w: 160, h: 120 },
+	{ id: 'm', label: 'M', w: 220, h: 160 },
+	{ id: 'l', label: 'L', w: 280, h: 200 }
+];
 
 export const MINDMAP_THEMES = {
 	default: {

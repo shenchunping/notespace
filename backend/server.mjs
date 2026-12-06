@@ -197,18 +197,25 @@ async function handle(req, res, publicOnly = false) {
     return json(res, 405, { error: "分享接口仅允许只读访问" });
   const { uid, root, notes, meta, trash, assets, database, config, resources, save, shareSecrets } =
     await workspaces.forRequest(req, route);
-  if (route === "/api/status")
+  if (route === "/api/status") {
+    // gateway 模式首次访问：自动确保当前 uid 的 workspace 有哨兵用户
+    if (socketPath) database.ensureGatewayUser(uid);
     return json(res, 200, {
       initialized: !!database.getUser(),
-      registrationOpen: !database.getUser(),
+      registrationOpen: socketPath ? false : !database.getUser(),
       apiVersion: 4,
-      capabilities: ["account-reading-password", "nas-user-isolation"],
+      capabilities: ["account-reading-password", "nas-user-isolation", "gateway-auto-identity"],
       ...(socketPath ? { nasUserId: uid } : {}),
     });
+  }
   if (
     (route === "/api/setup" || route === "/api/register") &&
     req.method === "POST"
   ) {
+    if (socketPath) {
+      // gateway 模式：账号由网关自动创建，手动注册没有意义
+      return json(res, 409, { error: "飞牛部署已自动创建账号，如需设置登录密码请前往账号设置" });
+    }
     limited(req, "register");
     if (database.getUser())
       return json(res, 409, { error: "登录密码已设置，请直接登录" });
@@ -226,6 +233,11 @@ async function handle(req, res, publicOnly = false) {
   }
   if (route === "/api/login" && req.method === "POST") {
     limited(req);
+    // gateway 模式下哨兵用户禁止手动登录：身份由网关 + 自动 session 保证。
+    // （哨兵密码 salt=""，任意字符串的 scryptSync(value, "", 64) 都会与哨兵 hash 冲突——
+    //   必须在入口拦截，保证哨兵用户无法通过 /api/login 验证）
+    if (socketPath && database.isGatewayAutoUser())
+      return json(res, 401, { error: "账号未设置登录密码，请前往账号设置" });
     const b = await body(req);
     // Resolve only the account in the current UID's workspace. A client-supplied
     // username cannot select another account or another NAS user's data.
@@ -280,12 +292,28 @@ async function handle(req, res, publicOnly = false) {
     return json(res, 200, { path: share.path, content: clientContent(content) });
   }
   if (route.startsWith("/api/")) {
-    const token = (req.headers.cookie || "")
+    const cookieToken = (req.headers.cookie || "")
       .split(";")
       .map((s) => s.trim())
       .find((s) => s.startsWith("notespace="))
       ?.slice(10);
-    const user = database.session(token);
+    let token = cookieToken;
+    let user = cookieToken ? database.session(cookieToken) : null;
+    // gateway 模式 + 有有效 uid + 无有效 cookie session → 自动建 session
+    // （网关注入的 x-trim-userid 已在 workspaces.requireUser 中校验为可信）
+    if (!user && socketPath) {
+      database.ensureGatewayUser(uid);
+      const dbUser = database.getUser();
+      if (dbUser) {
+        token = randomBytes(32).toString("hex");
+        database.createSession(token, Date.now() + 12 * 3600000);
+        user = dbUser;
+        res.setHeader(
+          "Set-Cookie",
+          `notespace=${token}; HttpOnly; SameSite=Strict; Path=${basePath ? basePath + "/" : "/"}; Max-Age=43200${process.env.NOTESPACE_SECURE_COOKIE === "1" ? "; Secure" : ""}`,
+        );
+      }
+    }
     if (!user) return json(res, 401, { error: "请先登录" });
     if (route === "/api/shares" && req.method === "GET") {
       const access = resources.access(token);
@@ -317,6 +345,7 @@ async function handle(req, res, publicOnly = false) {
         user: {
           username: user.username,
           accessPasswordConfigured: !!database.getAccessPassword(user.id),
+          loginPasswordConfigured: !database.isGatewayAutoUser(),
         },
       });
     }
@@ -464,7 +493,23 @@ async function handle(req, res, publicOnly = false) {
       return json(res, 200, await resources.restore(b, token));
     if (route === "/api/account/password" && req.method === "POST") {
       limited(req, "change-password", 10);
-      if (!verify(b.currentPassword, database.getUser()?.password))
+      // gateway 模式下哨兵用户首次设密码：跳过 currentPassword 校验
+      // （哨兵密码是系统占位，用户不可能知道；要求输入会让他们陷入"没密码也设不了密码"的死循环）
+      const allowSkip = socketPath && database.isGatewayAutoUser();
+      if (b.remove === true) {
+        // 取消登录密码仅在网关模式有意义：本地模式必须有密码才能登录，移除会导致无法进入。
+        if (!socketPath) return json(res, 400, { error: "当前部署模式不支持取消登录密码" });
+        if (allowSkip) return json(res, 400, { error: "当前未设置登录密码" });
+        if (!verify(b.currentPassword, database.getUser()?.password))
+          return json(res, 400, { error: "当前密码错误" });
+        database.resetToGatewayAuto();
+        res.setHeader(
+          "Set-Cookie",
+          `notespace=; HttpOnly; SameSite=Strict; Path=${basePath ? basePath + "/" : "/"}; Max-Age=0`,
+        );
+        return json(res, 200, { ok: true });
+      }
+      if (!allowSkip && !verify(b.currentPassword, database.getUser()?.password))
         return json(res, 400, { error: "当前密码错误" });
       if (
         typeof b.newPassword !== "string" ||

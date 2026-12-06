@@ -1,14 +1,17 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ArrowLeft, ChevronDown, Code, Copy, Download, HelpCircle, Minus, Plus, Redo2, Save, Scan, Undo2, X } from "lucide-vue-next";
+import { ArrowLeft, ChevronDown, Code, Copy, Download, Hand, HelpCircle, Minus, Plus, Redo2, Save, Scan, Undo2, X } from "lucide-vue-next";
 import CanvasStage from "./CanvasStage.vue";
 import CanvasToolbar from "./CanvasToolbar.vue";
+import CanvasSelectionToolbar from "./CanvasSelectionToolbar.vue";
 import CanvasPropertyPanel from "./CanvasPropertyPanel.vue";
+import CanvasImageCrop from "./CanvasImageCrop.vue";
 import CanvasShapeLibrary from "./CanvasShapeLibrary.vue";
 import CanvasTemplatePicker from "./CanvasTemplatePicker.vue";
 import CanvasShortcutSheet from "./CanvasShortcutSheet.vue";
 import CanvasContextMenu from "./CanvasContextMenu.vue";
+import CanvasPresentation from "./CanvasPresentation.vue";
 import MindmapOutline from "./MindmapOutline.vue";
 import {
 	CANVAS_LIMITS,
@@ -34,16 +37,27 @@ import {
 	distance,
 	getBoundsCenter,
 	getNodeBounds,
+	getNodeVisualBounds,
 	getNodesBounds,
 	normalizeRect,
 	pointInRect,
-	resizeRect
+	resizeRect,
+	snapToGrid
 } from "../../utils/canvas/geometry.js";
 import { createHistory } from "../../utils/canvas/history.js";
+import { buildEdgeGeometry } from "../../utils/canvas/route.js";
+import { measureText, sectionTextRequiredHeight, splitSectionText, splitTextLines } from "../../utils/canvas/text.js";
+import {
+	edgeWaypoints,
+	insertEdgeWaypoint,
+	nearestEdgeSegment,
+	removeEdgeWaypoint
+} from "../../utils/canvas/edge.js";
 import {
 	addEdge,
 	alignSelection,
 	assignLaneMembership,
+	assignSectionMembership,
 	bringForward,
 	bringToFront,
 	cloneDoc,
@@ -78,7 +92,7 @@ import {
 	toggleMindCollapsed
 } from "../../utils/canvas/mindmap.js";
 import { renderCanvasSvg } from "../../utils/canvas/render.js";
-import { BOARD_SHAPES, FLOWCHART_SHAPES } from "../../utils/canvas/shapes.js";
+import { BOARD_SHAPES, FLOWCHART_SHAPES, shapeSupportsSections } from "../../utils/canvas/shapes.js";
 import { canvasTemplates } from "../../utils/canvas/templates.js";
 import {
 	copyCanvasSelection,
@@ -87,7 +101,7 @@ import {
 	readSystemClipboardJson,
 	writeSystemClipboardJson
 } from "../../utils/canvas/clipboard.js";
-import { copyCanvasPng, downloadCanvasPng, downloadCanvasSvg } from "../../utils/canvas/export.js";
+import { copyCanvasPng, downloadCanvasPdf, downloadCanvasPng, downloadCanvasSvg } from "../../utils/canvas/export.js";
 import { isEditableTarget, shortcutAction } from "../../utils/canvas/shortcuts.js";
 import { canvasDraftKey, clearCanvasDraft, readCanvasDraft, saveCanvasDraft } from "../../utils/canvas/drafts.js";
 
@@ -111,11 +125,20 @@ const NODE_STYLE_KEYS = new Set([
 	"fontSize",
 	"fontWeight",
 	"fontStyle",
+	"fontFamily",
+	"underline",
+	"strikethrough",
+	"highlight",
+	"lineHeight",
 	"align",
 	"valign",
 	"opacity",
 	"shadow",
-	"fit"
+	"fit",
+	"imageFit",
+	"flipH",
+	"flipV",
+	"crop"
 ]);
 const EDGE_STYLE_KEYS = new Set(["stroke", "strokeWidth", "strokeStyle"]);
 const STICKER_EMOJIS = ["💡", "✅", "⭐", "🔥", "📌", "📎", "🚀", "🎯", "📝", "❗", "❓", "👍", "👀", "⏰", "📊", "🧩", "☕", "🎉", "🧠", "🔔"];
@@ -148,7 +171,14 @@ const dropHint = ref(null);
 const pathAnchors = ref([]);
 const pathDraft = ref(null);
 const tool = ref("select");
+const mindAnimVersion = ref(0);
 const drag = ref(null);
+let autoPanFrame = 0;
+let autoPanVector = { x: 0, y: 0 };
+let lastPointerClient = null;
+let lastPointerScreen = null;
+let lastPointerWorld = null;
+let lastShiftKey = false;
 const spacePressed = ref(false);
 
 const dirty = ref(false);
@@ -165,12 +195,14 @@ const templatePickerVisible = ref(false);
 const shortcutVisible = ref(false);
 const stickerVisible = ref(false);
 const exportVisible = ref(false);
+const presenting = ref(false);
 const sourceDrawer = ref(false);
 const sourceDrawerText = ref("");
 const outlineImportVisible = ref(false);
 const outlineImportText = ref("");
 const contextMenu = reactive({ visible: false, x: 0, y: 0, items: [] });
 const mindEditor = reactive({ visible: false, nodeId: "", tree: null, rows: [] });
+const cropState = reactive({ visible: false, nodeId: "" });
 
 let history = createHistory({}, { limit: 80 });
 let historyTick = ref(0);
@@ -204,7 +236,7 @@ const emptyScene = { svg: "", width: 0, height: 0, viewBox: "0 0 0 0", bounds: {
 const scene = computed(() => {
 	if (!doc.value) return emptyScene;
 	try {
-		return renderCanvasSvg(props.kind, doc.value, { dark: isDark.value });
+		return renderCanvasSvg(props.kind, doc.value, { dark: isDark.value, background: false });
 	} catch (err) {
 		return emptyScene;
 	}
@@ -218,6 +250,16 @@ const sceneBounds = computed(() => {
 	if (!doc.value) return { x: 0, y: 0, w: 0, h: 0 };
 	if (props.kind === "mindmap") return mindmapLayout.value.bounds;
 	return getNodesBounds(doc.value.nodes);
+});
+// 演示分页：分区节点按坐标排序交给演示组件，没有分区时由组件使用整块画布。
+const presentSections = computed(() => {
+	if (!doc.value || props.kind !== "board") return [];
+	return (doc.value.nodes || [])
+		.filter(node => node && node.type === "section" && !node.hidden)
+		.map(node => {
+			const bounds = getNodeBounds(node);
+			return { id: node.id, title: String(node.text ?? ""), x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h };
+		});
 });
 
 // 场景原点会随内容包围盒移动，同步补偿视口，避免拖拽或编辑时画布整体跳动。
@@ -238,7 +280,16 @@ watch(
 	{ flush: "sync" }
 );
 
-const showGrid = computed(() => (props.kind === "mindmap" ? true : doc.value?.background?.grid !== false));
+const backgroundSettings = computed(() => doc.value?.background || {});
+const gridType = computed(() => {
+	if (props.kind === "mindmap") return "dot";
+	const value = backgroundSettings.value.grid;
+	if (value === "line" || value === "none") return value;
+	return value === false ? "none" : "dot";
+});
+const gridColor = computed(() => String(backgroundSettings.value.gridColor || ""));
+const backgroundColor = computed(() => String(backgroundSettings.value.color || ""));
+const gridSnapEnabled = computed(() => gridType.value !== "none" && backgroundSettings.value.snap !== false);
 const nodeCount = computed(() => (doc.value?.nodes || []).length);
 const edgeCount = computed(() => (doc.value?.edges || []).length);
 const selectionCount = computed(() => selection.value.length + selectedEdges.value.length);
@@ -248,6 +299,32 @@ const selectedNodes = computed(() => {
 	return (doc.value.nodes || []).filter(node => ids.has(node.id));
 });
 const selectedBounds = computed(() => getNodesBounds(selectedNodes.value));
+
+// 多选时在选中框上方浮出对齐/分布/编组操作条；导图选中节点时显示节点快捷操作。
+const selectionToolbar = computed(() => {
+	if (!doc.value || !stageRef.value?.worldToScreen) return null;
+	if (drag.value || editingText.value) return null;
+	if (props.kind === "mindmap") {
+		const items = selection.value
+			.map(id => mindmapNodes.value.find(node => node.id === id))
+			.filter(Boolean);
+		if (!items.length) return null;
+		let left = Infinity;
+		let top = Infinity;
+		let right = -Infinity;
+		for (const item of items) {
+			left = Math.min(left, item.x);
+			top = Math.min(top, item.y);
+			right = Math.max(right, item.x + item.w);
+		}
+		const point = stageRef.value.worldToScreen((left + right) / 2, top);
+		return { left: point.x, top: Math.max(8, point.y - 42) };
+	}
+	if (selection.value.length < 2 || !selectedNodes.value.length) return null;
+	const bounds = getNodesBounds(selectedNodes.value);
+	const point = stageRef.value.worldToScreen(bounds.x + bounds.w / 2, bounds.y);
+	return { left: point.x, top: Math.max(8, point.y - 42) };
+});
 const mindRoot = computed(() => (props.kind === "mindmap" ? doc.value?.root || null : null));
 const mindSelection = computed(() => (props.kind === "mindmap" ? selection.value[0] || "" : ""));
 const toolHint = computed(() => {
@@ -255,13 +332,14 @@ const toolHint = computed(() => {
 		select: "选择：点击选中，拖拽移动，空白处框选",
 		pan: "抓手：拖拽平移画布",
 		pen: "画笔：按住拖动手绘",
-		eraser: "橡皮：点击删除手绘线条",
+		eraser: "橡皮：按住划过删除手绘线条",
 		edge: "连线：从节点拖到另一个节点",
 		text: "文本：点击创建文本",
 		shape: "形状：拖拽绘制，点击使用默认尺寸",
 		sticky: "便签：点击创建便签",
 		note: "便签：点击创建便签",
 		lane: "泳道：拖拽创建泳道",
+		section: "分区：点击或拖拽创建分区",
 		path: "路径：单击添加锚点，双击完成",
 		mindmap: props.kind === "mindmap" ? "导图：拖拽主题调整层级" : "导图：点击插入内嵌导图"
 	};
@@ -463,7 +541,11 @@ function redo() {
 function pruneSelection() {
 	const nodeIds = new Set((doc.value?.nodes || []).map(node => node.id));
 	const edgeIds = new Set((doc.value?.edges || []).map(edge => edge.id));
-	selection.value = selection.value.filter(id => (props.kind === "mindmap" ? findMindNode(doc.value.root, id) : nodeIds.has(id)));
+	const floatingIds = new Set((doc.value?.floating || []).map(item => item.id));
+	const keepId = id => props.kind === "mindmap"
+		? !!findMindNode(doc.value.root, id) || floatingIds.has(id)
+		: nodeIds.has(id);
+	selection.value = selection.value.filter(keepId);
 	selectedEdges.value = selectedEdges.value.filter(id => edgeIds.has(id));
 }
 
@@ -604,7 +686,9 @@ function buildNode(partial = {}) {
 					? "image"
 					: type === "lane"
 						? "lane"
-						: type === "mindmap"
+						: type === "section"
+							? "section"
+							: type === "mindmap"
 							? "mindmap"
 							: type === "pen"
 								? "pen"
@@ -722,6 +806,8 @@ function payloadScreen(payload, point) {
 }
 
 function detectHandle(node, point) {
+	// 画笔/路径使用顶点手柄编辑，跳过缩放手柄检测。
+	if (node && (node.type === "pen" || node.type === "path")) return "";
 	const box = getNodeBounds(node);
 	const tolerance = 9 / viewport.zoom;
 	const handles = {
@@ -794,11 +880,12 @@ function onPointerDown(payload) {
 		}
 		return placeShapeAt(point, tool.value);
 	}
+	if (tool.value === "section") return startSectionCreate(payload, point);
 	if (tool.value === "text") return createTextAt(point, "text");
 	if (tool.value === "sticky" || tool.value === "note") return createTextAt(point, "sticky");
 	if (tool.value === "pen") return startPen(point);
-	if (tool.value === "eraser") return eraseAt(payload, node);
-	if (tool.value === "edge") return startConnect(payload, node, point);
+	if (tool.value === "eraser") return startErase(payload, node);
+	if (tool.value === "edge") return startConnect(payload, node, point, payload.anchor);
 	if (tool.value === "mindmap") {
 		if (props.kind === "board") createMindmapNode(point);
 	}
@@ -806,9 +893,25 @@ function onPointerDown(payload) {
 
 function onSelectDown(payload, point, node) {
 	const handle = normalizeHandle(payload.handle);
+	// Alt 拖拽已选中节点：复制副本并拖动副本，原对象留在原位（优先于缩放/旋转手柄）。
+	if (node && payload.event?.altKey && selection.value.includes(node.id)) {
+		return startAltCopyMove(payload, point);
+	}
 	if (handle) {
 		if (handle === "rotate") return startRotate(point);
 		return startResize(payload, point, handle);
+	}
+	if (payload.radiusControl && node) {
+		return startRadius(payload, point, node);
+	}
+	if (payload.pathVertex) {
+		return startPathVertexDrag(payload, point, payload.pathVertex);
+	}
+	if (payload.edgeControl) {
+		return startEdgeControlDrag(payload, point, payload.edgeControl);
+	}
+	if (payload.anchor && node) {
+		return startConnect(payload, node, point, payload.anchor);
 	}
 	if (selection.value.length === 1 && node && node.id === selection.value[0]) {
 		const detected = detectHandle(node, point);
@@ -827,9 +930,12 @@ function onSelectDown(payload, point, node) {
 	}
 	const edge = payload.edge ? (typeof payload.edge === "string" ? findEdge(doc.value, payload.edge) : payload.edge) : null;
 	if (edge) {
+		const previousSelection = selection.value.slice();
+		const previousEdges = selectedEdges.value.slice();
 		selectedEdges.value = [edge.id];
 		selection.value = [];
-		return;
+		if (payload.event?.altKey) return startAltEdgeCopy(payload, point, edge, previousSelection, previousEdges);
+		return startEdgeBodyDrag(payload, point, edge);
 	}
 	startMarquee(payload, point);
 }
@@ -847,7 +953,7 @@ function startMove(payload, point, node) {
 	const starts = new Map();
 	for (const item of doc.value.nodes || []) {
 		if (!ids.includes(item.id)) continue;
-		starts.set(item.id, { x: item.x, y: item.y, w: item.w, h: item.h });
+		starts.set(item.id, { x: item.x, y: item.y, w: item.w, h: item.h, visual: getNodeVisualBounds(item) });
 	}
 	drag.value = {
 		mode: "move",
@@ -857,6 +963,37 @@ function startMove(payload, point, node) {
 		starts,
 		moved: false,
 		baseDoc: cloneDoc(doc.value)
+	};
+}
+
+// Alt 拖拽复制：先复制选中节点（含内部连线）到临时文档，再复用移动逻辑拖动副本。
+function startAltCopyMove(payload, point) {
+	if (!doc.value) return;
+	const originalSelection = selection.value.slice();
+	const originalEdges = selectedEdges.value.slice();
+	const baseDoc = cloneDoc(doc.value);
+	// 全部锁定时不复制，避免产生无法拖动的重叠副本。
+	if (!originalSelection.some(id => !findNode(baseDoc, id)?.locked)) return;
+	const draft = cloneDoc(doc.value);
+	const result = duplicateSelection(draft, originalSelection, originalEdges, 0);
+	if (!result.nodeIds.length) return;
+	doc.value = draft;
+	const starts = new Map();
+	for (const item of draft.nodes || []) {
+		if (!result.nodeIds.includes(item.id)) continue;
+		starts.set(item.id, { x: item.x, y: item.y, w: item.w, h: item.h, visual: getNodeVisualBounds(item) });
+	}
+	selection.value = result.nodeIds;
+	selectedEdges.value = result.edgeIds;
+	drag.value = {
+		mode: "move-copy",
+		startWorld: { ...point },
+		startScreen: { ...payloadScreen(payload, point) },
+		starts,
+		moved: false,
+		baseDoc,
+		originalSelection,
+		originalEdges
 	};
 }
 
@@ -890,6 +1027,46 @@ function startResize(payload, point, handle) {
 	};
 }
 
+// 圆角手柄：沿左上角对角方向拖动，实时更新 style.radius，松手统一提交。
+function startRadius(payload, point, node) {
+	const target = node || findNode(doc.value, payload?.node?.id);
+	if (!target) return;
+	const bounds = getNodeBounds(target);
+	drag.value = {
+		mode: "radius",
+		nodeId: target.id,
+		startRadius: Number(target.style?.radius) || 0,
+		startWorld: { ...point },
+		startScreen: { ...payloadScreen(payload, point) },
+		maxRadius: Math.min(bounds.w, bounds.h) / 2,
+		moved: false,
+		baseDoc: cloneDoc(doc.value)
+	};
+}
+
+// 路径顶点拖拽：实时改写点坐标，松手统一提交一次历史。
+function startPathVertexDrag(payload, point, vertex) {
+	const node = findNode(doc.value, vertex?.nodeId);
+	if (!node || !Array.isArray(node.points) || !Array.isArray(node.points[vertex?.index])) return;
+	selection.value = [node.id];
+	selectedEdges.value = [];
+	drag.value = {
+		mode: "path-vertex",
+		nodeId: node.id,
+		index: vertex.index,
+		offsetX: Number(node.x) || 0,
+		offsetY: Number(node.y) || 0,
+		startScreen: { ...payloadScreen(payload, point) },
+		moved: false,
+		baseDoc: cloneDoc(doc.value)
+	};
+}
+
+// 点数据为节点局部坐标，保留 1 位小数与手绘创建时一致。
+function roundPathValue(value) {
+	return Math.round((Number(value) || 0) * 10) / 10;
+}
+
 function startRotate(point) {
 	const node = findNode(doc.value, selection.value[0]);
 	if (!node) return;
@@ -918,19 +1095,23 @@ function startMarquee(payload, point) {
 }
 
 // 放置形状：优先使用形状库/工具条选中的形状，放置一次后自动回到选择工具。
-function placeShapeAt(point, type) {
+function placeShapeAt(point, type, override) {
 	const forceLane = type === "lane";
-	const shape = forceLane ? "laneH" : pendingShapeId || defaultShapeId();
+	const pending = override?.id || pendingShapeId;
+	const shape = forceLane ? (pending && isLaneShape(pending) ? pending : "laneH") : pending || defaultShapeId();
 	pendingShapeId = "";
 	const lane = forceLane || isLaneShape(shape);
 	const sticky = shape === "sticky";
-	const item = shapeItem(shape) || (lane ? { w: 480, h: 180 } : { w: 160, h: 80 });
+	const item = override?.w ? { w: Number(override.w) || 160, h: Number(override.h) || 80 } : shapeItem(shape) || (lane ? { w: 480, h: 180 } : { w: 160, h: 80 });
+	if (props.kind === "flowchart" && !lane && shape) lastShapeId = shape;
+	const left = point.x - item.w / 2;
+	const top = point.y - item.h / 2;
 	const node = buildNode({
 		type: lane ? "lane" : sticky ? "sticky" : "shape",
 		shape,
 		orientation: laneOrientationOf(shape),
-		x: Math.round(point.x - item.w / 2),
-		y: Math.round(point.y - item.h / 2),
+		x: gridSnapEnabled.value ? snapToGrid(left, GRID_SIZE) : Math.round(left),
+		y: gridSnapEnabled.value ? snapToGrid(top, GRID_SIZE) : Math.round(top),
 		w: item.w,
 		h: item.h,
 		style: lane
@@ -953,6 +1134,55 @@ function placeShapeAt(point, type) {
 	tool.value = "select";
 }
 
+// 分区：点击使用默认尺寸，拖拽则按框选范围创建；创建后置底并自动选中。
+function startSectionCreate(payload, point) {
+	drag.value = {
+		mode: "section",
+		startWorld: { ...point },
+		startScreen: { ...payloadScreen(payload, point) },
+		moved: false
+	};
+	marquee.value = { x: point.x, y: point.y, w: 0, h: 0 };
+}
+
+function finishSectionCreate(current, point) {
+	const rect = current.moved
+		? normalizeRect(current.startWorld, point)
+		: { x: point.x - 260, y: point.y - 180, w: 520, h: 360 };
+	if (gridSnapEnabled.value) {
+		rect.x = snapToGrid(rect.x, GRID_SIZE);
+		rect.y = snapToGrid(rect.y, GRID_SIZE);
+	}
+	marquee.value = null;
+	drag.value = null;
+	createSection(rect);
+}
+
+function createSection(rect) {
+	let created = null;
+	commit("插入分区", draft => {
+		created = buildNode({
+			type: "section",
+			shape: "section",
+			x: Math.round(rect.x),
+			y: Math.round(rect.y),
+			w: Math.max(120, Math.round(rect.w)),
+			h: Math.max(80, Math.round(rect.h)),
+			text: "",
+			z: 0,
+			style: { fill: "#eef3ff", stroke: "#a9bde0", strokeWidth: 1.5, strokeStyle: "dashed", radius: 10 }
+		});
+		draft.nodes.push(created);
+		sendToBack(draft, [created.id]);
+		assignSectionMembership(draft, created.id);
+	});
+	if (created) {
+		selection.value = [created.id];
+		selectedEdges.value = [];
+	}
+	tool.value = "select";
+}
+
 function startPen(point) {
 	const pen = currentPenStyle();
 	drag.value = {
@@ -965,9 +1195,9 @@ function startPen(point) {
 	drawPreview.value = { type: "pen", points: drag.value.points, closed: false, color: pen.color, width: pen.width };
 }
 
-function startConnect(payload, node, point) {
-	if (!node) return;
-	const anchor = nearestAnchor(node, point);
+function startConnect(payload, node, point, anchorHint) {
+	if (!node || node.type === "section") return;
+	const anchor = anchorHint || nearestAnchor(node, point);
 	connectPreview.value = { from: anchorPoint(node, anchor), to: { ...point } };
 	drag.value = {
 		mode: "connect",
@@ -979,21 +1209,201 @@ function startConnect(payload, node, point) {
 	};
 }
 
+function startEdgeControlDrag(payload, point, control) {
+	const edge = findEdge(doc.value, control?.edgeId);
+	if (!edge) return;
+	selectedEdges.value = [edge.id];
+	selection.value = [];
+	const base = {
+		edgeId: edge.id,
+		startWorld: { ...point },
+		startScreen: { ...payloadScreen(payload, point) },
+		moved: false,
+		baseDoc: cloneDoc(doc.value)
+	};
+	if (control.kind === "waypoint") {
+		drag.value = { ...base, mode: "edge-waypoint", index: control.index };
+		return;
+	}
+	drag.value = { ...base, mode: "edge-end", end: control.kind === "to" ? "to" : "from", targetNodeId: null };
+}
+
+// 拖动连线主体时在落点插入折点，实现语雀式路径微调。
+function startEdgeBodyDrag(payload, point, edge) {
+	if (!edge) return;
+	drag.value = {
+		mode: "edge-body",
+		edgeId: edge.id,
+		startWorld: { ...point },
+		startScreen: { ...payloadScreen(payload, point) },
+		moved: false,
+		index: -1,
+		baseDoc: cloneDoc(doc.value)
+	};
+}
+
+// Alt 拖拽连线：复制一条端点不变的连线并拖动副本，原连线保留。
+function startAltEdgeCopy(payload, point, edge, previousSelection, previousEdges) {
+	if (!doc.value || !edge) return;
+	const baseDoc = cloneDoc(doc.value);
+	const draft = cloneDoc(doc.value);
+	const used = new Set((draft.edges || []).map(item => item?.id));
+	let id = createId("e");
+	while (used.has(id) || findNode(draft, id)) id = createId("e");
+	const copy = JSON.parse(JSON.stringify(edge));
+	copy.id = id;
+	draft.edges.push(copy);
+	doc.value = draft;
+	selectedEdges.value = [copy.id];
+	selection.value = [];
+	drag.value = {
+		mode: "edge-body",
+		edgeId: copy.id,
+		startWorld: { ...point },
+		startScreen: { ...payloadScreen(payload, point) },
+		moved: false,
+		index: -1,
+		baseDoc,
+		altCopy: true,
+		originalSelection: previousSelection,
+		originalEdges: previousEdges
+	};
+}
+
+// ---------- 拖拽到画布边缘自动平移 ----------
+function stopAutoPan() {
+	autoPanVector = { x: 0, y: 0 };
+	if (autoPanFrame) cancelAnimationFrame(autoPanFrame);
+	autoPanFrame = 0;
+}
+
+function maybeAutoPan(payload) {
+	const rect = stageRef.value?.stageRect?.();
+	const screen = payload?.screen;
+	if (!rect || !screen) {
+		stopAutoPan();
+		return;
+	}
+	const margin = 36;
+	let dx = 0;
+	let dy = 0;
+	if (screen.x < margin) dx = -Math.ceil(((margin - screen.x) / margin) * 14);
+	else if (screen.x > rect.width - margin) dx = Math.ceil(((screen.x - (rect.width - margin)) / margin) * 14);
+	if (screen.y < margin) dy = -Math.ceil(((margin - screen.y) / margin) * 14);
+	else if (screen.y > rect.height - margin) dy = Math.ceil(((screen.y - (rect.height - margin)) / margin) * 14);
+	autoPanVector = {
+		x: Math.max(-18, Math.min(18, dx)),
+		y: Math.max(-18, Math.min(18, dy))
+	};
+	if (!autoPanVector.x && !autoPanVector.y) {
+		stopAutoPan();
+		return;
+	}
+	if (!autoPanFrame) autoPanFrame = requestAnimationFrame(runAutoPan);
+}
+
+function runAutoPan() {
+	autoPanFrame = 0;
+	const vector = autoPanVector;
+	if (!vector.x && !vector.y) return;
+	const current = drag.value;
+	if (!current) {
+		stopAutoPan();
+		return;
+	}
+	const zoom = Number(viewport.zoom) || 1;
+	viewport.x -= vector.x;
+	viewport.y -= vector.y;
+	const world = lastPointerClient && typeof stageRef.value?.screenToWorld === "function"
+		? stageRef.value.screenToWorld(lastPointerClient.x, lastPointerClient.y)
+		: null;
+	if (current && world) {
+		const dx = vector.x / zoom;
+		const dy = vector.y / zoom;
+		switch (current.mode) {
+			case "move":
+			case "move-copy":
+				// 平移画布后同步补偿起点，让节点保持跟随指针。
+				current.startWorld.x += dx;
+				current.startWorld.y += dy;
+				applyMove(current, { screen: lastPointerScreen || { x: 0, y: 0 }, event: { shiftKey: lastShiftKey, altKey: current.mode === "move-copy" } }, world);
+				break;
+			case "marquee":
+				marquee.value = normalizeRect(current.startWorld, world);
+				current.moved = true;
+				break;
+			case "connect":
+				if (connectPreview.value) connectPreview.value = { from: connectPreview.value.from, to: { ...world } };
+				break;
+			case "edge-end": {
+				const edge = findEdge(doc.value, current.edgeId);
+				if (!edge) break;
+				const target = findNodeAtPoint(world);
+				const otherId = current.end === "from" ? edge.to?.nodeId : edge.from?.nodeId;
+				if (target && target.id !== otherId) {
+					edge[current.end] = { nodeId: target.id, anchor: nearestAnchor(target, world) };
+					current.targetNodeId = target.id;
+					current.moved = true;
+				}
+				break;
+			}
+			case "edge-waypoint":
+			case "edge-body": {
+				const edge = findEdge(doc.value, current.edgeId);
+				const list = edge ? edgeWaypoints(edge) : [];
+				if (list[current.index]) {
+					list[current.index] = { x: Math.round(world.x), y: Math.round(world.y) };
+					edge.waypoints = list;
+					current.moved = true;
+				}
+				break;
+			}
+			case "mindmap":
+				current.moved = true;
+				dropHint.value = computeMindDrop(current, world);
+				break;
+			case "mindmap-float": {
+				const item = (doc.value?.floating || []).find(entry => entry.id === current.nodeId);
+				if (item) {
+					item.x = Math.round(current.startX + (world.x - current.startWorld.x));
+					item.y = Math.round(current.startY + (world.y - current.startWorld.y));
+					current.moved = true;
+				}
+				break;
+			}
+			default:
+				break;
+		}
+	}
+	autoPanFrame = requestAnimationFrame(runAutoPan);
+}
+
 function onPointerMove(payload) {
 	if (!doc.value) return;
 	const point = fromPayloadPoint(payload);
 	const current = drag.value;
+	if (payload?.event) {
+		lastPointerClient = { x: payload.event.clientX, y: payload.event.clientY };
+		lastShiftKey = !!payload.event.shiftKey;
+	}
+	if (payload?.screen) lastPointerScreen = payload.screen;
 	if (!current) {
 		if (props.kind === "mindmap") {
 			const id = mindIdFromPayload(payload.node);
-			hover.value = id ? { nodeId: id, anchor: payload.anchor || null } : null;
+			hover.value = id ? { nodeId: id, anchor: payload.anchor || null, edgeId: null } : null;
 		} else {
 			const node = nodeFromPayload(payload.node);
-			hover.value = node ? { nodeId: node.id, anchor: payload.anchor || null } : null;
+			const edge = payload.edge ? (typeof payload.edge === "string" ? findEdge(doc.value, payload.edge) : payload.edge) : null;
+			hover.value = node
+				? { nodeId: node.id, anchor: payload.anchor || null, edgeId: edge?.id || null }
+				: edge
+					? { nodeId: null, anchor: null, edgeId: edge.id }
+					: null;
 		}
 		return;
 	}
 	hover.value = null;
+	if (["move", "move-copy", "marquee", "section", "connect", "edge-end", "edge-waypoint", "edge-body", "mindmap", "mindmap-float"].includes(current.mode)) maybeAutoPan(payload);
 	switch (current.mode) {
 		case "pan": {
 			const screen = payloadScreen(payload, point);
@@ -1008,19 +1418,56 @@ function onPointerMove(payload) {
 			if (Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) > 3) current.moved = true;
 			break;
 		}
-		case "move": {
+		case "section": {
+			const rect = normalizeRect(current.startWorld, point);
+			marquee.value = rect;
+			const screen = payloadScreen(payload, point);
+			if (Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) > 3) current.moved = true;
+			break;
+		}
+		case "move":
+		case "move-copy": {
 			applyMove(current, payload, point);
 			break;
 		}
 		case "resize": {
 			const node = findNode(doc.value, current.nodeId);
 			if (!node) break;
-			const next = resizeRect(current.startRect, current.handle, point, !!payload.event?.shiftKey);
+			const resizePoint = gridSnapEnabled.value
+				? { x: snapToGrid(point.x, GRID_SIZE), y: snapToGrid(point.y, GRID_SIZE) }
+				: point;
+			const next = resizeRect(current.startRect, current.handle, resizePoint, !!payload.event?.shiftKey);
 			node.x = next.x;
 			node.y = next.y;
 			node.w = next.w;
 			node.h = next.h;
 			current.moved = true;
+			break;
+		}
+		case "radius": {
+			const node = findNode(doc.value, current.nodeId);
+			if (!node) break;
+			const screen = payloadScreen(payload, point);
+			if (!current.moved) {
+				if (Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) < 3) break;
+				current.moved = true;
+			}
+			const delta = (point.x - current.startWorld.x + point.y - current.startWorld.y) / 2;
+			node.style.radius = Math.round(clampNumber(current.startRadius + delta, 0, current.maxRadius));
+			break;
+		}
+		case "path-vertex": {
+			const node = findNode(doc.value, current.nodeId);
+			if (!node || !Array.isArray(node.points) || !node.points[current.index]) break;
+			const screen = payloadScreen(payload, point);
+			if (!current.moved) {
+				if (Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) < 3) break;
+				current.moved = true;
+			}
+			node.points[current.index] = [
+				roundPathValue(point.x - current.offsetX),
+				roundPathValue(point.y - current.offsetY)
+			];
 			break;
 		}
 		case "rotate": {
@@ -1048,10 +1495,72 @@ function onPointerMove(payload) {
 			}
 			break;
 		}
+		case "erase": {
+			eraseAt(findNodeAtPoint(point));
+			break;
+		}
 		case "connect": {
 			const preview = connectPreview.value;
-			if (preview) connectPreview.value = { from: preview.from, to: { ...point } };
+			if (preview) {
+				const target = nodeFromPayload(payload.node) || findNodeAtPoint(point);
+				const snap = target && target.id !== current.fromId ? anchorPoint(target, nearestAnchor(target, point)) : null;
+				connectPreview.value = { from: preview.from, to: snap ? { ...snap } : { ...point } };
+			}
 			current.moved = true;
+			break;
+		}
+		case "edge-end": {
+			const edge = findEdge(doc.value, current.edgeId);
+			if (!edge) break;
+			const target = nodeFromPayload(payload.node) || findNodeAtPoint(point);
+			const otherId = current.end === "from" ? edge.to?.nodeId : edge.from?.nodeId;
+			if (target && target.type !== "section" && target.id !== otherId) {
+				edge[current.end] = { nodeId: target.id, anchor: nearestAnchor(target, point) };
+				current.targetNodeId = target.id;
+				current.moved = true;
+			} else {
+				const baseEdge = findEdge(current.baseDoc, current.edgeId);
+				if (baseEdge && baseEdge[current.end]) edge[current.end] = { ...baseEdge[current.end] };
+				current.targetNodeId = null;
+				current.moved = false;
+			}
+			break;
+		}
+		case "edge-waypoint": {
+			const edge = findEdge(doc.value, current.edgeId);
+			if (!edge) break;
+			const list = edgeWaypoints(edge);
+			if (!list[current.index]) break;
+			list[current.index] = { x: Math.round(point.x), y: Math.round(point.y) };
+			edge.waypoints = list;
+			current.moved = true;
+			break;
+		}
+		case "edge-body": {
+			const edge = findEdge(doc.value, current.edgeId);
+			if (!edge) break;
+			const screen = payloadScreen(payload, point);
+			if (!current.moved) {
+				if (Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) < 3) break;
+				const nearest = nearestEdgeSegment(doc.value, edge, current.startWorld);
+				current.index = insertEdgeWaypoint(edge, nearest ? nearest.index : edgeWaypoints(edge).length, { x: current.startWorld.x, y: current.startWorld.y });
+				current.moved = true;
+			}
+			const list = edgeWaypoints(edge);
+			if (list[current.index]) list[current.index] = { x: Math.round(point.x), y: Math.round(point.y) };
+			edge.waypoints = list;
+			break;
+		}
+		case "mindmap-float": {
+			const item = (doc.value?.floating || []).find(entry => entry.id === current.nodeId);
+			if (!item) break;
+			if (!current.moved) {
+				const screen = payloadScreen(payload, point);
+				if (Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) < 3) break;
+				current.moved = true;
+			}
+			item.x = Math.round(current.startX + (point.x - current.startWorld.x));
+			item.y = Math.round(current.startY + (point.y - current.startWorld.y));
 			break;
 		}
 		case "mindmap": {
@@ -1076,10 +1585,11 @@ function applyMove(current, payload, point) {
 	let maxRight = -Infinity;
 	let maxBottom = -Infinity;
 	for (const [id, start] of current.starts) {
-		bounds.x = Math.min(bounds.x, start.x + dx);
-		bounds.y = Math.min(bounds.y, start.y + dy);
-		maxRight = Math.max(maxRight, start.x + dx + start.w);
-		maxBottom = Math.max(maxBottom, start.y + dy + start.h);
+		const visual = start.visual || { x: start.x, y: start.y, w: start.w, h: start.h };
+		bounds.x = Math.min(bounds.x, visual.x + dx);
+		bounds.y = Math.min(bounds.y, visual.y + dy);
+		maxRight = Math.max(maxRight, visual.x + dx + visual.w);
+		maxBottom = Math.max(maxBottom, visual.y + dy + visual.h);
 	}
 	if (bounds.x === Infinity) return;
 	bounds.w = maxRight - bounds.x;
@@ -1090,7 +1600,7 @@ function applyMove(current, payload, point) {
 			.filter(node => !movingIds.has(node.id) && !node.hidden)
 			.map(node => getNodeBounds(node));
 		const snap = computeSnap(bounds, others, {
-			grid: showGrid.value && !payload.event?.shiftKey,
+			grid: gridSnapEnabled.value && !payload.event?.shiftKey,
 			gridSize: GRID_SIZE,
 			threshold: 6 / viewport.zoom
 		});
@@ -1111,6 +1621,7 @@ function applyMove(current, payload, point) {
 }
 
 function onPointerUp(payload) {
+	stopAutoPan();
 	const current = drag.value;
 	if (!current) return;
 	const point = fromPayloadPoint(payload);
@@ -1121,13 +1632,35 @@ function onPointerUp(payload) {
 		case "marquee":
 			finishMarquee(current);
 			break;
+		case "section":
+			finishSectionCreate(current, point);
+			break;
 		case "move":
 			if (current.moved) commit("移动");
 			guides.value = [];
 			drag.value = null;
 			break;
+		case "move-copy":
+			// 副本已随拖动落在临时文档中，松手只提交一次历史。
+			if (current.moved) {
+				commit("复制并移动");
+			} else {
+				doc.value = current.baseDoc;
+				restoreAltOriginal(current);
+			}
+			guides.value = [];
+			drag.value = null;
+			break;
 		case "resize":
 			if (current.moved) commit("缩放");
+			drag.value = null;
+			break;
+		case "radius":
+			if (current.moved) commit("调整圆角");
+			drag.value = null;
+			break;
+		case "path-vertex":
+			if (current.moved) commit("编辑路径");
 			drag.value = null;
 			break;
 		case "rotate":
@@ -1137,8 +1670,32 @@ function onPointerUp(payload) {
 		case "pen":
 			finishPen(current);
 			break;
+		case "erase":
+			if (current.erased.size) commit("擦除");
+			drag.value = null;
+			break;
 		case "connect":
 			finishConnect(payload, point);
+			break;
+		case "edge-end":
+			if (current.moved) commit("重连连线");
+			drag.value = null;
+			break;
+		case "edge-waypoint":
+			if (current.moved) commit("调整折点");
+			drag.value = null;
+			break;
+		case "edge-body":
+			if (current.moved) commit(current.altCopy ? "复制并移动" : "调整连线");
+			else if (current.altCopy) {
+				doc.value = current.baseDoc;
+				restoreAltOriginal(current);
+			}
+			drag.value = null;
+			break;
+		case "mindmap-float":
+			if (current.moved) commit("移动自由主题");
+			drag.value = null;
 			break;
 		case "mindmap":
 			finishMindDrag(current);
@@ -1155,7 +1712,9 @@ function finishMarquee(current) {
 	}
 	else {
 		const rect = marquee.value || { x: 0, y: 0, w: 0, h: 0 };
-		const ids = nodesInRect(doc.value, rect).map(node => node.id);
+		const ids = props.kind === "mindmap"
+			? mindmapNodesInRect(rect).map(item => item.id)
+			: nodesInRect(doc.value, rect).map(node => node.id);
 		selection.value = current.additive ? [...new Set([...current.baseSelection, ...ids])] : ids;
 		selectedEdges.value = [];
 	}
@@ -1195,12 +1754,20 @@ function finishConnect(payload, point) {
 	connectPreview.value = null;
 	if (!current) return;
 	const target = nodeFromPayload(payload.node) || findNodeAtPoint(point);
-	if (!target || target.id === current.fromId) return;
+	if (!target || target.type === "section" || target.id === current.fromId) return;
+	const duplicated = (doc.value?.edges || []).find(edge =>
+		(edge.from?.nodeId === current.fromId && edge.to?.nodeId === target.id) ||
+		(edge.from?.nodeId === target.id && edge.to?.nodeId === current.fromId));
+	if (duplicated) {
+		selection.value = [];
+		selectedEdges.value = [duplicated.id];
+		return;
+	}
 	let created = null;
 	commit("添加连线", draft => {
 		created = addEdge(draft, {
 			from: { nodeId: current.fromId, anchor: current.anchor },
-			to: { nodeId: target.id, anchor: "auto" },
+			to: { nodeId: target.id, anchor: nearestAnchor(target, point) },
 			type: props.kind === "flowchart" ? "elbow" : "curve",
 			arrowStart: "none",
 			arrowEnd: "arrow"
@@ -1217,22 +1784,36 @@ function findNodeAtPoint(point) {
 	return list.find(node => pointInRect(point, getNodeBounds(node))) || null;
 }
 
-function eraseAt(payload, node) {
-	const target = node || findNodeAtPoint(fromPayloadPoint(payload));
-	if (!target) return;
-	if (target.type !== "pen" && target.type !== "path") return;
-	commit("删除手绘", draft => {
-		removeSelection(draft, [target.id], []);
-	});
-	selection.value = [];
+// 橡皮擦：按下即擦除，拖动途中继续命中；松手时统一提交一次历史。
+function startErase(payload, node) {
+	drag.value = { mode: "erase", erased: new Set(), baseDoc: cloneDoc(doc.value) };
+	eraseAt(node || findNodeAtPoint(fromPayloadPoint(payload)));
+}
+
+function eraseAt(target) {
+	if (!target || (target.type !== "pen" && target.type !== "path")) return;
+	const current = drag.value;
+	if (current?.erased?.has(target.id)) return;
+	removeSelection(doc.value, [target.id], []);
+	if (current?.erased) current.erased.add(target.id);
+	selection.value = selection.value.filter(id => id !== target.id);
 	selectedEdges.value = [];
+}
+
+// 取消 Alt 复制拖动时恢复复制前的选择与连线选择。
+function restoreAltOriginal(current) {
+	if (!current) return;
+	if (Array.isArray(current.originalSelection)) selection.value = current.originalSelection.slice();
+	if (Array.isArray(current.originalEdges)) selectedEdges.value = current.originalEdges.slice();
 }
 
 // 取消当前拖拽并回到起点快照。
 function cancelDrag() {
+	stopAutoPan();
 	const current = drag.value;
 	if (!current) return;
 	if (current.baseDoc) doc.value = current.baseDoc;
+	if (current.mode === "move-copy" || current.altCopy) restoreAltOriginal(current);
 	marquee.value = null;
 	guides.value = [];
 	connectPreview.value = null;
@@ -1308,6 +1889,36 @@ function cancelPath() {
 	drawPreview.value = null;
 }
 
+// 双击顶点删除，至少保留 2 个点，闭合状态保持不变。
+function removePathVertex(vertex) {
+	const node = findNode(doc.value, vertex?.nodeId);
+	if (!node || !Array.isArray(node.points)) return;
+	if (node.points.length <= 2) return;
+	const index = Number(vertex.index);
+	if (!Number.isInteger(index) || index < 0 || index >= node.points.length) return;
+	commit("删除路径顶点", draft => {
+		const target = findNode(draft, node.id);
+		if (target && Array.isArray(target.points) && target.points.length > 2) target.points.splice(index, 1);
+	});
+}
+
+// 双击线段在命中位置插入顶点，保持点顺序与闭合状态。
+function insertPathVertex(segment) {
+	const node = findNode(doc.value, segment?.nodeId);
+	if (!node || !Array.isArray(node.points) || !segment.point) return;
+	const index = Number(segment.index);
+	if (!Number.isInteger(index) || index < 0 || index >= node.points.length) return;
+	const point = [
+		roundPathValue(segment.point.x - (Number(node.x) || 0)),
+		roundPathValue(segment.point.y - (Number(node.y) || 0))
+	];
+	commit("新增路径顶点", draft => {
+		const target = findNode(draft, node.id);
+		if (!target || !Array.isArray(target.points)) return;
+		target.points.splice(index + 1, 0, point);
+	});
+}
+
 // ---------- 滚轮 ----------
 function onWheel(payload) {
 	const event = payload?.event || payload;
@@ -1327,25 +1938,164 @@ function onWheel(payload) {
 function startTextEdit(node, initialText) {
 	if (!node) return;
 	const text = initialText !== undefined ? initialText : String(node.text || "");
+	if (node.type === "section") {
+		// 分区标题固定在左上角，编辑框只覆盖标题条。
+		editingText.value = {
+			nodeId: node.id,
+			id: node.id,
+			text,
+			replace: initialText !== undefined,
+			multiline: false,
+			mindmap: false,
+			x: node.x + 8,
+			y: node.y + 2,
+			w: Math.max(120, Math.min(320, node.w - 16)),
+			h: 28,
+			fontSize: 13,
+			fontWeight: 600,
+			align: "left",
+			original: { w: node.w, h: node.h, text: node.text }
+		};
+		selection.value = [node.id];
+		return;
+	}
+	if (node.type === "lane") {
+		// 泳道名称只占顶部标题条：横向覆盖标题条，纵向用顶部小浮框，避免编辑框盖住整条泳道。
+		const vertical = node.orientation === "vertical";
+		editingText.value = {
+			nodeId: node.id,
+			id: node.id,
+			text,
+			replace: initialText !== undefined,
+			multiline: false,
+			mindmap: false,
+			x: vertical ? node.x + 2 : node.x + 8,
+			y: node.y + 2,
+			w: vertical ? 200 : Math.max(80, node.w - 16),
+			h: 28,
+			fontSize: 13,
+			fontWeight: 600,
+			align: "left",
+			original: { w: node.w, h: node.h, text: node.text }
+		};
+		selection.value = [node.id];
+		return;
+	}
 	editingText.value = {
 		nodeId: node.id,
 		id: node.id,
 		text,
 		replace: initialText !== undefined,
-		multiline: node.type === "text" || node.type === "sticky" || node.type === "note",
-		mindmap: props.kind === "mindmap"
+		multiline: node.type === "text" || node.type === "sticky" || node.type === "note" || node.type === "shape" || props.kind === "mindmap",
+		enterCommits: node.type === "shape" || props.kind === "mindmap",
+		mindmap: props.kind === "mindmap",
+		lineHeight: Number(node.style?.lineHeight) || 1.4,
+		original: { w: node.w, h: node.h, text: node.text }
 	};
 	if (node.id) selection.value = [node.id];
 }
 
+function startEdgeLabelEdit(edge) {
+	if (!edge) return;
+	const geometry = buildEdgeGeometry(doc.value, edge);
+	const label = geometry.label || { x: 0, y: 0 };
+	selection.value = [];
+	selectedEdges.value = [edge.id];
+	editingText.value = {
+		edgeId: edge.id,
+		id: `edge:${edge.id}`,
+		text: String(edge.label || ""),
+		replace: false,
+		multiline: false,
+		x: label.x - 60,
+		y: label.y - 14,
+		w: 120,
+		h: 28,
+		fontSize: 13,
+		align: "center"
+	};
+}
+
+function findMindElement(id) {
+	if (!doc.value || !id) return null;
+	return findMindNode(doc.value.root, id) || (doc.value.floating || []).find(item => item.id === id) || null;
+}
+
 function startMindEdit(id) {
-	const node = doc.value ? findMindNode(doc.value.root, id) : null;
+	const node = doc.value ? findMindElement(id) : null;
 	if (node) startTextEdit({ id: node.id, text: node.text }, node.text);
 }
 
+// 双击导图空白处创建自由主题。
+function createMindFloatingAt(point) {
+	let created = null;
+	commit("添加自由主题", draft => {
+		if (!Array.isArray(draft.floating)) draft.floating = [];
+		const width = 180;
+		const height = 48;
+		const item = {
+			id: createId("m"),
+			x: Math.round(point.x - width / 2),
+			y: Math.round(point.y - height / 2),
+			w: width,
+			h: height,
+			text: "",
+			style: {}
+		};
+		draft.floating.push(item);
+		created = item.id;
+	});
+	if (created) {
+		selection.value = [created];
+		nextTick(() => {
+			focusMindNode(created);
+			startMindEdit(created);
+		});
+	}
+}
+
+// 编辑时按输入内容实时撑开文本/便签尺寸，形状保持外框只换行。
 function onTextInput(value) {
-	if (!editingText.value) return;
-	editingText.value = { ...editingText.value, text: String(value ?? "") };
+	const edit = editingText.value;
+	if (!edit) return;
+	const text = String(value ?? "");
+	const next = { ...edit, text };
+	const node = edit.edgeId ? null : findNode(doc.value, edit.nodeId);
+	if (node && !edit.mindmap && ["text", "sticky", "shape"].includes(node.type)) {
+		const fontSize = Number(node.style?.fontSize) || 15;
+		const fontWeight = Number(node.style?.fontWeight) || 400;
+		const fontFamily = String(node.style?.fontFamily || "");
+		const lineHeight = Number(node.style?.lineHeight) || 1.4;
+		const pad = node.type === "sticky" ? 24 : 16;
+		if (node.type === "shape") {
+			if (shapeSupportsSections(node.shape) && splitSectionText(text).length > 1) {
+				// 分栏形状按各段行数计算最小高度，编辑过程中同步撑开。
+				const needed = sectionTextRequiredHeight(text, node.w, fontSize, fontWeight, fontFamily, lineHeight);
+				node.h = Math.max(node.h, Math.ceil(needed));
+				next.h = node.h;
+			} else if (props.kind === "board") {
+				// 画板形状随换行增高；流程图形保持外框，只做换行。
+				const lines = splitTextLines(text, Math.max(40, node.w - pad), fontSize, fontWeight, fontFamily);
+				node.h = Math.max(node.h, Math.round(lines.length * fontSize * lineHeight + pad));
+				next.h = node.h;
+			}
+		} else if (node.type === "sticky") {
+			const lines = splitTextLines(text, Math.max(60, node.w - pad), fontSize, fontWeight, fontFamily);
+			node.h = Math.max(80, Math.round(lines.length * fontSize * lineHeight + pad));
+			next.h = node.h;
+		} else {
+			const maxWidth = 320;
+			const naturalWidth = Math.max(...splitTextLines(text || " ", maxWidth, fontSize, fontWeight, fontFamily).map(line => measureText(line, fontSize, fontWeight, fontFamily)));
+			const width = Math.max(40, Math.min(maxWidth, Math.round(naturalWidth + pad)));
+			const lines = splitTextLines(text, width - pad, fontSize, fontWeight, fontFamily);
+			node.w = width;
+			node.h = Math.max(28, Math.round(lines.length * fontSize * lineHeight + 8));
+			next.w = node.w;
+			next.h = node.h;
+		}
+		node.text = text;
+	}
+	editingText.value = next;
 }
 
 function onTextCommit(value) {
@@ -1353,20 +2103,54 @@ function onTextCommit(value) {
 	if (!edit) return;
 	const text = typeof value === "string" ? value : edit.text;
 	editingText.value = null;
+	if (edit.edgeId) {
+		const trimmed = String(text || "").trim();
+		commit("编辑连线标签", draft => {
+			const edge = findEdge(draft, edit.edgeId);
+			if (!edge) return;
+			if (trimmed) edge.label = trimmed;
+			else delete edge.label;
+		});
+		return;
+	}
 	if (props.kind === "mindmap") {
 		commit("编辑主题", draft => {
 			const node = findMindNode(draft.root, edit.nodeId);
-			if (node) node.text = text;
+			if (node) {
+				node.text = text;
+				return;
+			}
+			const floating = (draft.floating || []).find(item => item.id === edit.nodeId);
+			if (floating) floating.text = text;
 		});
 		return;
 	}
 	commit("编辑文本", draft => {
 		const node = findNode(draft, edit.nodeId);
-		if (node) node.text = text;
+		if (!node) return;
+		node.text = text;
+		if (node.type === "shape" && shapeSupportsSections(node.shape)) {
+			// 分栏形状只增高不缩小，保留用户手动设置的高度。
+			const fontSize = Number(node.style?.fontSize) || 14;
+			const fontWeight = Number(node.style?.fontWeight) || 400;
+			const fontFamily = String(node.style?.fontFamily || "");
+			const lineHeight = Number(node.style?.lineHeight) || 1.4;
+			const needed = sectionTextRequiredHeight(text, node.w, fontSize, fontWeight, fontFamily, lineHeight);
+			if (needed > node.h) node.h = Math.ceil(needed);
+		}
 	});
 }
 
 function onTextCancel() {
+	const edit = editingText.value;
+	if (edit && !edit.edgeId && edit.original) {
+		const node = findNode(doc.value, edit.nodeId);
+		if (node) {
+			node.w = edit.original.w;
+			node.h = edit.original.h;
+			node.text = edit.original.text;
+		}
+	}
 	editingText.value = null;
 }
 
@@ -1383,13 +2167,15 @@ function createTextAt(point, type) {
 	if (!doc.value) return;
 	const sticky = type === "sticky";
 	const size = sticky ? { w: 180, h: 120 } : { w: 180, h: 44 };
+	const left = point.x - size.w / 2;
+	const top = point.y - size.h / 2;
 	let created = null;
 	commit(sticky ? "创建便签" : "创建文本", draft => {
 		created = buildNode({
 			type: sticky ? "sticky" : "text",
 			shape: sticky ? "sticky" : "text",
-			x: Math.round(point.x - size.w / 2),
-			y: Math.round(point.y - size.h / 2),
+			x: gridSnapEnabled.value ? snapToGrid(left, GRID_SIZE) : Math.round(left),
+			y: gridSnapEnabled.value ? snapToGrid(top, GRID_SIZE) : Math.round(top),
 			w: size.w,
 			h: size.h,
 			text: "",
@@ -1431,15 +2217,44 @@ function createMindmapNode(point) {
 	});
 }
 
+function mindmapNodesInRect(rect) {
+	return mindmapNodes.value.filter(item => {
+		const box = { x: item.x, y: item.y, w: item.w, h: item.h };
+		return box.x < rect.x + rect.w && box.x + box.w > rect.x && box.y < rect.y + rect.h && box.y + box.h > rect.y;
+	});
+}
+
 // ---------- 思维导图交互 ----------
 function onMindDown(payload, point) {
 	const id = mindIdFromPayload(payload.node);
 	if (!id) {
-		clearSelection();
+		// 空白拖拽框选主题
+		startMarquee(payload, point);
+		return;
+	}
+	if (payload.event?.shiftKey) {
+		selection.value = selection.value.includes(id)
+			? selection.value.filter(item => item !== id)
+			: [...selection.value, id];
+		selectedEdges.value = [];
 		return;
 	}
 	selection.value = [id];
 	selectedEdges.value = [];
+	const item = mindmapNodes.value.find(node => node.id === id);
+	if (item?.floating) {
+		drag.value = {
+			mode: "mindmap-float",
+			nodeId: id,
+			startWorld: { ...point },
+			startScreen: { ...payloadScreen(payload, point) },
+			startX: item.x,
+			startY: item.y,
+			moved: false,
+			baseDoc: cloneDoc(doc.value)
+		};
+		return;
+	}
 	if (doc.value?.root?.id === id) return;
 	drag.value = {
 		mode: "mindmap",
@@ -1458,15 +2273,13 @@ function isMindDescendant(node, id) {
 	return false;
 }
 
-function updateMindDrop(current, payload, point) {
-	const screen = payloadScreen(payload, point);
-	if (!current.moved && Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) < 3) return;
-	current.moved = true;
+function computeMindDrop(current, point) {
 	const source = doc.value ? findMindNode(doc.value.root, current.nodeId) : null;
 	let target = null;
 	let targetArea = Infinity;
 	for (const item of mindmapNodes.value) {
 		if (item.id === current.nodeId) continue;
+		if (item.floating) continue;
 		if (source && isMindDescendant(source, item.id)) continue;
 		const rect = { x: item.x, y: item.y, w: item.w, h: item.h };
 		if (!pointInRect(point, rect)) continue;
@@ -1476,14 +2289,18 @@ function updateMindDrop(current, payload, point) {
 			target = item;
 		}
 	}
-	if (!target) {
-		dropHint.value = null;
-		return;
-	}
+	if (!target) return null;
 	const ratio = (point.y - target.y) / Math.max(1, target.h);
 	let position = ratio < 0.34 ? "before" : ratio > 0.66 ? "after" : "child";
 	if (target.level === 0) position = "child";
-	dropHint.value = { nodeId: target.id, position };
+	return { nodeId: target.id, position };
+}
+
+function updateMindDrop(current, payload, point) {
+	const screen = payloadScreen(payload, point);
+	if (!current.moved && Math.hypot(screen.x - current.startScreen.x, screen.y - current.startScreen.y) < 3) return;
+	current.moved = true;
+	dropHint.value = computeMindDrop(current, point);
 }
 
 function finishMindDrag(current) {
@@ -1515,7 +2332,10 @@ function addChildToSelection() {
 	});
 	if (created) {
 		selection.value = [created.id];
-		nextTick(() => focusMindNode(created.id));
+		nextTick(() => {
+			focusMindNode(created.id);
+			startMindEdit(created.id);
+		});
 	}
 }
 
@@ -1531,7 +2351,10 @@ function addSiblingToSelection() {
 	});
 	if (created) {
 		selection.value = [created.id];
-		nextTick(() => focusMindNode(created.id));
+		nextTick(() => {
+			focusMindNode(created.id);
+			startMindEdit(created.id);
+		});
 	}
 }
 
@@ -1547,13 +2370,99 @@ function liftMindSelection() {
 }
 
 function deleteMindSelection() {
-	const id = selection.value[0];
-	if (!id || !doc.value || id === doc.value.root.id) return;
-	const parent = findMindParent(doc.value.root, id);
+	if (!doc.value?.root) return;
+	const rootId = doc.value.root.id;
+	const ids = selection.value.filter(id => id && id !== rootId);
+	if (!ids.length) return;
 	commit("删除主题", draft => {
-		removeMindNode(draft.root, id);
+		for (const id of ids) removeMindNode(draft.root, id);
+		if (Array.isArray(draft.floating)) {
+			draft.floating = draft.floating.filter(item => !ids.includes(item.id));
+		}
+		const removed = new Set(ids);
+		draft.summaries = (draft.summaries || []).filter(
+			item => !(item.nodeIds || []).some(id => removed.has(id))
+		);
+		draft.relationships = (draft.relationships || []).filter(
+			item => !removed.has(item.fromId) && !removed.has(item.toId)
+		);
 	});
-	selection.value = [parent ? parent.id : doc.value.root.id];
+	selection.value = [rootId];
+}
+
+// 概要只覆盖同一父节点下的一段同级主题，过滤掉不同父节点的选中项。
+function mindSummarySelectionIds() {
+	if (!doc.value?.root) return [];
+	const rootId = doc.value.root.id;
+	const floatingIds = new Set((doc.value.floating || []).map(item => item.id));
+	const ids = selection.value.filter(
+		id => id && id !== rootId && (findMindNode(doc.value.root, id) || floatingIds.has(id))
+	);
+	if (!ids.length) return [];
+	const parentKeyOf = id =>
+		floatingIds.has(id) ? "__floating__" : findMindParent(doc.value.root, id)?.id || "";
+	const target = parentKeyOf(ids[0]);
+	return ids.filter(id => parentKeyOf(id) === target);
+}
+
+async function createMindSummary() {
+	const ids = mindSummarySelectionIds();
+	if (!ids.length) {
+		ElMessage.info("请选择同级主题后再添加概要");
+		return;
+	}
+	if ((doc.value?.summaries || []).length >= 50) {
+		ElMessage.warning("概要数量已达上限");
+		return;
+	}
+	let text = "";
+	try {
+		const result = await ElMessageBox.prompt("输入概要文字", "添加概要", {
+			confirmButtonText: "创建",
+			cancelButtonText: "取消",
+			inputPlaceholder: "概要"
+		});
+		text = String(result?.value || "").trim();
+	} catch (err) {
+		return;
+	}
+	if (!text) return;
+	commit("添加概要", draft => {
+		const floatingIds = new Set((draft.floating || []).map(item => item.id));
+		const valid = ids.filter(id => findMindNode(draft.root, id) || floatingIds.has(id));
+		if (!valid.length) return;
+		if (!Array.isArray(draft.summaries)) draft.summaries = [];
+		if (draft.summaries.length >= 50) return;
+		draft.summaries.push({ id: createId("s"), nodeIds: valid, text });
+	});
+}
+
+async function createMindRelationship() {
+	const ids = selection.value.filter(id => id && findMindElement(id));
+	if (ids.length !== 2) {
+		ElMessage.info("请选择两个主题后再添加关系线");
+		return;
+	}
+	if ((doc.value?.relationships || []).length >= 200) {
+		ElMessage.warning("关系线数量已达上限");
+		return;
+	}
+	let label = "";
+	try {
+		const result = await ElMessageBox.prompt("输入关系线标签，可留空", "添加关系线", {
+			confirmButtonText: "创建",
+			cancelButtonText: "取消",
+			inputPlaceholder: "关系说明"
+		});
+		label = String(result?.value || "").trim();
+	} catch (err) {
+		return;
+	}
+	commit("添加关系线", draft => {
+		if (!Array.isArray(draft.relationships)) draft.relationships = [];
+		if (draft.relationships.length >= 200) return;
+		draft.relationships.push({ id: createId("r"), fromId: ids[0], toId: ids[1], label });
+	});
 }
 
 function collapseMindSelection() {
@@ -1648,8 +2557,43 @@ function onMindmapAdd(id, position) {
 	}
 	if (created) {
 		selection.value = [created.id];
-		nextTick(() => focusMindNode(created.id));
+		nextTick(() => {
+			focusMindNode(created.id);
+			startMindEdit(created.id);
+		});
 	}
+}
+
+// 悬停「+」：在源图形右侧创建默认图形，并用 east→west 锚点连线。
+function onQuickCreate(nodeId) {
+	if (!doc.value || props.kind === "mindmap") return;
+	const source = findNode(doc.value, nodeId);
+	if (!source || source.locked || source.type !== "shape") return;
+	const shape = defaultShapeId();
+	const item = shapeItem(shape) || { w: 160, h: 80 };
+	const gap = 80;
+	const node = buildNode({
+		type: "shape",
+		shape,
+		x: Math.round(source.x + source.w + gap),
+		y: Math.round(source.y + (source.h - item.h) / 2),
+		w: item.w,
+		h: item.h,
+		style: shapeDefaultStyle()
+	});
+	node.z = maxZ(doc.value) + 1;
+	commit("快速创建", draft => {
+		draft.nodes.push(node);
+		addEdge(draft, {
+			from: { nodeId: source.id, anchor: "e" },
+			to: { nodeId: node.id, anchor: "w" },
+			type: props.kind === "flowchart" ? "elbow" : "curve",
+			arrowStart: "none",
+			arrowEnd: "arrow"
+		});
+	});
+	selection.value = [node.id];
+	selectedEdges.value = [];
 }
 
 // ---------- 图片 ----------
@@ -1693,7 +2637,7 @@ async function insertImageFile(file, point) {
 				w,
 				h,
 				z: maxZ(draft) + 1,
-				style: { radius: 6, fit: "cover" }
+				style: { radius: 6, imageFit: "cover" }
 			});
 			draft.nodes.push(node);
 			selection.value = [node.id];
@@ -1714,7 +2658,7 @@ async function replaceImageNode(file, nodeId) {
 			const target = findNode(draft, nodeId);
 			if (target) {
 				target.src = url;
-				target.style = { ...target.style, fit: target.style?.fit || "cover" };
+				target.style = { ...target.style, imageFit: target.style?.imageFit || target.style?.fit || "cover" };
 			}
 		});
 	} catch (err) {
@@ -1734,6 +2678,37 @@ function requestReplaceImage(nodeId) {
 	fileInput.value?.click();
 }
 
+const cropTarget = computed(() => {
+	if (!cropState.visible || !doc.value) return null;
+	const node = findNode(doc.value, cropState.nodeId);
+	return node && node.type === "image" ? node : null;
+});
+
+function openImageCrop() {
+	const id = selection.value.length === 1 ? selection.value[0] : "";
+	const node = id && doc.value ? findNode(doc.value, id) : null;
+	if (!node || node.type !== "image" || !node.src) return;
+	cropState.nodeId = node.id;
+	cropState.visible = true;
+}
+
+function closeImageCrop() {
+	cropState.visible = false;
+}
+
+// 裁剪确认后只写入一次历史，取消/关闭不产生改动。
+function applyImageCrop(crop) {
+	const id = cropState.nodeId;
+	cropState.visible = false;
+	if (!id || !doc.value) return;
+	const node = findNode(doc.value, id);
+	if (!node || node.type !== "image") return;
+	commit("裁剪图片", draft => {
+		const target = findNode(draft, id);
+		if (target) target.style = { ...target.style, crop: { ...crop } };
+	});
+}
+
 function onFilePicked(event) {
 	const file = event?.target?.files?.[0];
 	if (event?.target) event.target.value = "";
@@ -1748,12 +2723,25 @@ function onFilePicked(event) {
 
 function onStageDrop(payload) {
 	const event = payload?.event || payload;
-	const files = event?.dataTransfer?.files;
-	if (!files || !files.length) return;
 	let point = null;
 	if (typeof stageRef.value?.screenToWorld === "function" && Number.isFinite(event?.clientX)) {
 		point = stageRef.value.screenToWorld(event.clientX, event.clientY);
 	}
+	const shapeRaw = event?.dataTransfer?.getData?.("application/x-ns-shape");
+	if (shapeRaw) {
+		event.preventDefault?.();
+		try {
+			const shape = JSON.parse(shapeRaw);
+			if (shape?.id) {
+				placeShapeAt(point || viewportCenterWorld(), isLaneShape(shape.id) ? "lane" : "shape", shape);
+			}
+		} catch {
+			// 非法拖拽数据直接忽略
+		}
+		return;
+	}
+	const files = event?.dataTransfer?.files;
+	if (!files || !files.length) return;
 	insertImageFile(files[0], point || viewportCenterWorld());
 }
 
@@ -1769,8 +2757,8 @@ function onWindowPaste(event) {
 
 // ---------- 工具栏 ----------
 function openShapeLibrary() {
-	shapeLib.x = 52;
-	shapeLib.y = 80;
+	shapeLib.x = 64;
+	shapeLib.y = 54;
 	shapeLib.visible = true;
 }
 
@@ -1794,12 +2782,27 @@ function setTool(id) {
 	tool.value = next;
 }
 
+function openPresentation() {
+	if (props.kind !== "board" || !doc.value) return;
+	contextMenu.visible = false;
+	editingText.value = null;
+	presenting.value = true;
+}
+
+function closePresentation() {
+	presenting.value = false;
+}
+
 function onToolbarTool(id) {
 	setTool(id);
 }
 
 function onToolbarAction(id) {
 	const action = String(id || "");
+	if (action === "present") {
+		openPresentation();
+		return;
+	}
 	if (action.includes("undo")) return undo();
 	if (action.includes("redo")) return redo();
 	if (action.includes("template")) {
@@ -1892,37 +2895,10 @@ function onToolbarAction(id) {
 function onShapePick(shapeId, item) {
 	shapeLib.visible = false;
 	if (!doc.value) return;
-	const size = item || shapeItem(shapeId) || { w: 160, h: 80 };
-	const center = viewportCenterWorld();
-	const lane = isLaneShape(shapeId);
-	const sticky = shapeId === "sticky";
-	if (props.kind === "flowchart" && !lane) lastShapeId = shapeId;
+	if (props.kind === "flowchart" && !isLaneShape(shapeId)) lastShapeId = shapeId;
 	pendingShapeId = shapeId;
-	commit(lane ? "插入泳道" : "插入形状", draft => {
-		const node = buildNode({
-			type: lane ? "lane" : sticky ? "sticky" : "shape",
-			shape: shapeId,
-			orientation: laneOrientationOf(shapeId),
-			x: Math.round(center.x - size.w / 2),
-			y: Math.round(center.y - size.h / 2),
-			w: size.w,
-			h: size.h,
-			z: maxZ(draft) + 1,
-			style: lane
-				? { fill: "#f7f8fa", stroke: "#d9dedb", radius: 6 }
-				: sticky
-					? { fill: STICKY_COLORS[0], stroke: "#e8d9a8" }
-					: shapeDefaultStyle()
-		});
-		draft.nodes.push(node);
-		if (lane) {
-			sendToBack(draft, [node.id]);
-			assignLaneMembership(draft);
-		}
-		selection.value = [node.id];
-		selectedEdges.value = [];
-	});
-	tool.value = "select";
+	tool.value = isLaneShape(shapeId) ? "lane" : "shape";
+	ElMessage.info(`点击画布放置${item?.label || "形状"}`);
 }
 
 function onTemplatePick(templateId) {
@@ -1997,7 +2973,12 @@ function duplicateSelected() {
 }
 
 function selectAll() {
-	if (!doc.value || props.kind === "mindmap") return;
+	if (!doc.value) return;
+	if (props.kind === "mindmap") {
+		selection.value = mindmapNodes.value.map(item => item.id);
+		selectedEdges.value = [];
+		return;
+	}
 	selection.value = (doc.value.nodes || []).filter(node => !node.hidden).map(node => node.id);
 	selectedEdges.value = [];
 }
@@ -2134,6 +3115,8 @@ function onSaveShortcut(event) {
 
 function onKeyDown(event) {
 	if (!doc.value) return;
+	// 演示模式由演示组件接管键盘，避免翻页/退出时触发编辑快捷键。
+	if (presenting.value) return;
 	if (isEditableTarget(event.target)) {
 		if (event.key === "Escape") {
 			event.preventDefault();
@@ -2257,6 +3240,9 @@ function runAction(action) {
 		case "tool.path":
 			if (props.kind === "board") setTool("path");
 			break;
+		case "tool.eraser":
+			if (props.kind === "board") setTool("eraser");
+			break;
 		case "tool.sticky":
 			if (props.kind !== "mindmap") setTool("sticky");
 			break;
@@ -2330,15 +3316,84 @@ function runAction(action) {
 }
 
 // ---------- 画布事件 ----------
+// 泳道标题条命中：横向为顶部 32px，纵向为左侧 32px，优先于泳道内的子节点。
+function findLaneHeaderAt(point) {
+	if (!doc.value || !point) return null;
+	const lanes = doc.value.nodes
+		.filter(node => node && node.type === "lane" && !node.hidden)
+		.sort((left, right) => (Number(right.z) || 0) - (Number(left.z) || 0));
+	for (const lane of lanes) {
+		const vertical = lane.orientation === "vertical";
+		const rect = vertical
+			? { x: lane.x, y: lane.y, w: 32, h: lane.h }
+			: { x: lane.x, y: lane.y, w: lane.w, h: 32 };
+		if (
+			point.x >= rect.x &&
+			point.x <= rect.x + rect.w &&
+			point.y >= rect.y &&
+			point.y <= rect.y + rect.h
+		) return lane;
+	}
+	return null;
+}
+
+// 分区标题条命中：左上角约 260×32 的区域，优先于分区内的子节点。
+function findSectionTitleAt(point) {
+	if (!doc.value || !point) return null;
+	const sections = doc.value.nodes
+		.filter(node => node && node.type === "section" && !node.hidden)
+		.sort((left, right) => (Number(right.z) || 0) - (Number(left.z) || 0));
+	for (const section of sections) {
+		const box = getNodeBounds(section);
+		const rect = { x: box.x, y: box.y, w: Math.min(box.w, 260), h: 32 };
+		if (pointInRect(point, rect)) return section;
+	}
+	return null;
+}
+
 function onDblClick(payload) {
 	if (!doc.value) return;
 	const point = fromPayloadPoint(payload);
 	if (props.kind === "mindmap") {
 		const id = mindIdFromPayload(payload.node);
-		if (id) startMindEdit(id);
+		if (id) {
+			startMindEdit(id);
+			return;
+		}
+		createMindFloatingAt(point);
+		return;
+	}
+	if (payload.pathVertex) {
+		removePathVertex(payload.pathVertex);
+		return;
+	}
+	if (payload.pathSegment) {
+		insertPathVertex(payload.pathSegment);
+		return;
+	}
+	if (payload.edgeControl?.kind === "waypoint") {
+		commit("删除折点", draft => {
+			const edge = findEdge(draft, payload.edgeControl.edgeId);
+			removeEdgeWaypoint(edge, payload.edgeControl.index);
+		});
+		return;
+	}
+	const edge = payload.edge ? (typeof payload.edge === "string" ? findEdge(doc.value, payload.edge) : payload.edge) : null;
+	if (edge) {
+		startEdgeLabelEdit(edge);
 		return;
 	}
 	const node = nodeFromPayload(payload.node);
+	const headerSection = findSectionTitleAt(point);
+	if (headerSection) {
+		startTextEdit(headerSection);
+		return;
+	}
+	const headerLane = props.kind === "flowchart" ? findLaneHeaderAt(point) : null;
+	if (headerLane && (!node || node.type === "lane" || node.parentId === headerLane.id)) {
+		startTextEdit(headerLane);
+		return;
+	}
 	if (node) {
 		if (node.type === "image") {
 			requestReplaceImage(node.id);
@@ -2356,6 +3411,10 @@ function onDblClick(payload) {
 	}
 	if (pathDraft.value) {
 		finishPath();
+		return;
+	}
+	if (props.kind === "board") {
+		createTextAt(point, "text");
 		return;
 	}
 	if (props.kind === "flowchart") insertRecentShape(point);
@@ -2510,17 +3569,46 @@ function onContextSelect(id) {
 	onPanelAction(action);
 }
 
+// 行高变化后按需撑高文本/便签/形状，只增不减，保留用户手动高度。
+function growNodeForLineHeight(node) {
+	if (!node || !["text", "sticky", "shape"].includes(node.type)) return;
+	const style = node.style || {};
+	const fontSize = Number(style.fontSize) || (node.type === "sticky" ? 15 : 14);
+	const fontWeight = Number(style.fontWeight) || 400;
+	const fontFamily = String(style.fontFamily || "");
+	const lineHeight = Number(style.lineHeight) || 1.4;
+	const text = String(node.text ?? "");
+	if (node.type === "shape") {
+		if (shapeSupportsSections(node.shape) && splitSectionText(text).length > 1) {
+			const needed = sectionTextRequiredHeight(text, node.w, fontSize, fontWeight, fontFamily, lineHeight);
+			node.h = Math.max(node.h, Math.ceil(needed));
+			return;
+		}
+		const lines = splitTextLines(text, Math.max(40, node.w - 16), fontSize, fontWeight, fontFamily);
+		node.h = Math.max(node.h, Math.round(lines.length * fontSize * lineHeight + 16));
+		return;
+	}
+	const pad = node.type === "sticky" ? 24 : 16;
+	const lines = splitTextLines(text, Math.max(node.type === "sticky" ? 60 : 40, node.w - pad), fontSize, fontWeight, fontFamily);
+	const minHeight = node.type === "sticky" ? 80 : 28;
+	node.h = Math.max(node.h, minHeight, Math.round(lines.length * fontSize * lineHeight + pad));
+}
+
 // ---------- 属性面板 ----------
 function onPatchStyle(payload) {
 	const style = payload?.style || payload || {};
 	if (props.kind === "mindmap") {
-		patchMindNode({ style }, selection.value[0]);
+		patchMindNode({ style }, selection.value);
 		return;
 	}
+	const adjustHeight = Object.prototype.hasOwnProperty.call(style, "lineHeight");
 	commit("修改样式", draft => {
 		for (const id of selection.value) {
 			const node = findNode(draft, id);
-			if (node) node.style = { ...node.style, ...style };
+			if (node) {
+				node.style = { ...node.style, ...style };
+				if (adjustHeight) growNodeForLineHeight(node);
+			}
 		}
 		for (const id of selectedEdges.value) {
 			const edge = findEdge(draft, id);
@@ -2530,6 +3618,25 @@ function onPatchStyle(payload) {
 				if (EDGE_STYLE_KEYS.has(key)) edgeStyle[key] = value;
 			}
 			edge.style = { ...edge.style, ...edgeStyle };
+		}
+	});
+}
+
+// 便签尺寸预设：保持各节点中心点不变，一次提交便于撤销。
+function onApplyStickySize(payload) {
+	const width = Number(payload?.w);
+	const height = Number(payload?.h);
+	if (!(width > 0) || !(height > 0)) return;
+	commit("调整便签尺寸", draft => {
+		for (const id of selection.value) {
+			const node = findNode(draft, id);
+			if (!node || node.type !== "sticky") continue;
+			const centerX = node.x + node.w / 2;
+			const centerY = node.y + node.h / 2;
+			node.w = width;
+			node.h = height;
+			node.x = centerX - width / 2;
+			node.y = centerY - height / 2;
 		}
 	});
 }
@@ -2554,9 +3661,12 @@ function onPatchEdge(payload) {
 
 function onPatchNode(payload) {
 	const attrs = payload?.attrs || payload || {};
+	const requestedIds = Array.isArray(payload?.ids) ? payload.ids.map(String) : [];
 	const targetId = String(payload?.id || "");
-	if (props.kind === "mindmap") return patchMindNode(attrs, targetId || selection.value[0]);
-	const ids = targetId ? [targetId] : selection.value;
+	if (props.kind === "mindmap") {
+		return patchMindNode(attrs, requestedIds.length ? requestedIds : targetId ? [targetId] : selection.value);
+	}
+	const ids = requestedIds.length ? requestedIds : targetId ? [targetId] : selection.value;
 	commit("修改节点", draft => {
 		for (const id of ids) {
 			const node = findNode(draft, id);
@@ -2573,20 +3683,22 @@ function onPatchNode(payload) {
 }
 
 function patchMindNode(attrs, explicitId) {
-	const id = explicitId || selection.value[0];
-	if (!id) return;
+	const ids = (Array.isArray(explicitId) ? explicitId : [explicitId || selection.value[0]]).filter(Boolean);
+	if (!ids.length) return;
 	commit("修改主题", draft => {
-		const node = findMindNode(draft.root, id);
-		if (!node) return;
-		const style = attrs.style && typeof attrs.style === "object" ? attrs.style : {};
-		for (const [key, value] of Object.entries(attrs)) {
-			if (key === "style") continue;
-			if (["note", "link", "icons", "image", "collapsed", "text"].includes(key)) node[key] = value;
-			else if (NODE_STYLE_KEYS.has(key) || ["bold", "italic", "shape"].includes(key)) {
-				node.style = { ...(node.style || {}), [key]: value };
+		for (const id of ids) {
+			const node = findMindNode(draft.root, id) || (draft.floating || []).find(item => item.id === id);
+			if (!node) continue;
+			const style = attrs.style && typeof attrs.style === "object" ? attrs.style : {};
+			for (const [key, value] of Object.entries(attrs)) {
+				if (key === "style") continue;
+				if (["note", "link", "icons", "image", "collapsed", "boundary", "text"].includes(key)) node[key] = value;
+				else if (NODE_STYLE_KEYS.has(key) || ["bold", "italic", "shape"].includes(key)) {
+					node.style = { ...(node.style || {}), [key]: value };
+				}
 			}
+			if (Object.keys(style).length) node.style = { ...(node.style || {}), ...style };
 		}
-		if (Object.keys(style).length) node.style = { ...(node.style || {}), ...style };
 	});
 }
 
@@ -2604,6 +3716,9 @@ function onPatchDoc(payload) {
 			}
 		}
 	});
+	if ("layout" in attrs || "theme" in attrs) {
+		mindAnimVersion.value += 1;
+	}
 	if ("layout" in attrs) nextTick(fit);
 }
 
@@ -2626,6 +3741,16 @@ function onPanelAction(id) {
 	if (action.includes("export")) return handleExport(action === "export" ? "svg" : action);
 	if (action.includes("import-outline")) return openOutlineImport();
 	if (props.kind === "mindmap") return mindPanelAction(action);
+	if (action === "replace-image") {
+		const id = selection.value.length === 1 ? selection.value[0] : "";
+		const node = id && doc.value ? findNode(doc.value, id) : null;
+		if (node && node.type === "image") requestReplaceImage(node.id);
+		return;
+	}
+	if (action === "crop-image") {
+		openImageCrop();
+		return;
+	}
 	const ids = selection.value.slice();
 	if (action.startsWith("align-")) {
 		commit("对齐", draft => alignSelection(draft, ids, action.replace("align-", "")));
@@ -2636,8 +3761,8 @@ function onPanelAction(id) {
 		commit("分布", draft => distributeSelection(draft, ids, axis));
 		return;
 	}
-	if (action.includes("match-size")) {
-		const key = action.includes("height") || action.endsWith("-h") ? "h" : action.includes("width") || action.endsWith("-w") ? "w" : "both";
+	if (action === "match-width" || action === "match-height" || action === "match-size") {
+		const key = action === "match-width" ? "w" : action === "match-height" ? "h" : "both";
 		commit("统一尺寸", draft => matchSelectionSize(draft, ids, { key }));
 		return;
 	}
@@ -2688,24 +3813,61 @@ function onPanelAction(id) {
 	}
 }
 
-// 按当前选择范围创建泳道，并自动归入其中的节点。
+// 按当前选择范围创建泳道；无选中节点时，新泳道紧贴已有泳道排列，避免完全重叠。
 function addLane(orientation) {
 	if (!doc.value) return;
 	const vertical = orientation === "vertical";
+	const lanes = doc.value.nodes.filter(node => node && node.type === "lane" && !node.hidden);
 	const targets = selectedNodes.value.filter(node => node.type !== "lane" && !node.hidden);
 	const bounds = targets.length ? getNodesBounds(targets) : null;
-	const center = bounds ? getBoundsCenter(bounds) : viewportCenterWorld();
-	const w = vertical ? 240 : Math.max(520, Math.round((bounds?.w || 0) + 120));
-	const h = vertical ? Math.max(480, Math.round((bounds?.h || 0) + 120)) : Math.max(260, Math.round((bounds?.h || 0) + 120));
+	let x = 0;
+	let y = 0;
+	let w = 0;
+	let h = 0;
+	if (bounds) {
+		const center = getBoundsCenter(bounds);
+		w = vertical ? 240 : Math.max(520, Math.round(bounds.w + 120));
+		h = vertical ? Math.max(480, Math.round(bounds.h + 120)) : Math.max(260, Math.round(bounds.h + 120));
+		x = Math.round(center.x - w / 2);
+		y = Math.round(center.y - h / 2);
+	} else if (lanes.length) {
+		const left = Math.min(...lanes.map(lane => lane.x));
+		const top = Math.min(...lanes.map(lane => lane.y));
+		const right = Math.max(...lanes.map(lane => lane.x + lane.w));
+		const bottom = Math.max(...lanes.map(lane => lane.y + lane.h));
+		if (vertical) {
+			const last = lanes.reduce((acc, lane) => (lane.x + lane.w > acc.x + acc.w ? lane : acc), lanes[0]);
+			w = last.w;
+			h = bottom - top;
+			x = Math.round(last.x + last.w + 16);
+			y = Math.round(top);
+		} else {
+			const last = lanes.reduce((acc, lane) => (lane.y + lane.h > acc.y + acc.h ? lane : acc), lanes[0]);
+			w = right - left;
+			h = last.h;
+			x = Math.round(left);
+			y = Math.round(last.y + last.h + 16);
+		}
+	} else {
+		const center = viewportCenterWorld();
+		w = vertical ? 240 : 520;
+		h = vertical ? 480 : 260;
+		x = Math.round(center.x - w / 2);
+		y = Math.round(center.y - h / 2);
+	}
+	if (gridSnapEnabled.value) {
+		x = snapToGrid(x, GRID_SIZE);
+		y = snapToGrid(y, GRID_SIZE);
+	}
 	let created = null;
 	commit("插入泳道", draft => {
 		created = buildNode({
 			type: "lane",
 			shape: vertical ? "laneV" : "laneH",
 			orientation: vertical ? "vertical" : "horizontal",
-			text: "泳道",
-			x: Math.round(center.x - w / 2),
-			y: Math.round(center.y - h / 2),
+			text: lanes.length ? `泳道 ${lanes.length + 1}` : "泳道",
+			x,
+			y,
 			w,
 			h,
 			z: 0,
@@ -2722,6 +3884,26 @@ function addLane(orientation) {
 }
 
 function mindPanelAction(action) {
+	if (action === "mind-summary") {
+		createMindSummary();
+		return;
+	}
+	if (action === "mind-relationship") {
+		createMindRelationship();
+		return;
+	}
+	if (action.includes("mind-add")) {
+		addChildToSelection();
+		return;
+	}
+	if (action.includes("sibling")) {
+		addSiblingToSelection();
+		return;
+	}
+	if (action.includes("mindmap-delete")) {
+		deleteMindSelection();
+		return;
+	}
 	if (action.includes("add-child")) {
 		addChildToSelection();
 		return;
@@ -2769,6 +3951,79 @@ function onPanelSelectNode(id) {
 	if (!id) return;
 	selection.value = [id];
 	selectedEdges.value = [];
+}
+
+function onPanelSelectNodes(ids) {
+	if (!doc.value) return;
+	const list = Array.isArray(ids) ? ids.map(String) : [];
+	const available = new Set((doc.value.nodes || []).map(node => node.id));
+	selection.value = list.filter(id => available.has(id));
+	selectedEdges.value = [];
+}
+
+function onPanelDeleteNodes(ids) {
+	if (!doc.value) return;
+	const list = (Array.isArray(ids) ? ids.map(String) : []).filter(id => findNode(doc.value, id));
+	if (!list.length) return;
+	commit("删除", draft => removeSelection(draft, list, []));
+	pruneSelection();
+}
+
+// 判断 ancestorId 是否为 nodeId 的祖先，用于阻止把容器拖入自身后代。
+function isNodeAncestor(ancestorId, nodeId) {
+	const seen = new Set();
+	let cursor = findNode(doc.value, nodeId);
+	while (cursor && cursor.parentId && !seen.has(cursor.parentId)) {
+		if (cursor.parentId === ancestorId) return true;
+		seen.add(cursor.parentId);
+		cursor = findNode(doc.value, cursor.parentId);
+	}
+	return false;
+}
+
+// 图层树拖拽落点：inside 放入容器顶部，before / after 调整同级顺序。
+function onLayerMove(payload) {
+	if (!doc.value || props.kind === "mindmap") return;
+	const requested = Array.isArray(payload?.ids) ? payload.ids.map(String) : [];
+	const targetParentId = payload?.parentId ? String(payload.parentId) : null;
+	if (targetParentId && !findNode(doc.value, targetParentId)) return;
+	const valid = [...new Set(requested)].filter(id => {
+		const node = findNode(doc.value, id);
+		if (!node || id === targetParentId) return false;
+		if (targetParentId && isNodeAncestor(id, targetParentId)) return false;
+		return true;
+	});
+	// 多选容器与其子节点时只移动最上层容器，子节点通过 parentId 跟随。
+	const moved = valid.filter(id => !valid.some(other => other !== id && isNodeAncestor(other, id)));
+	if (!moved.length) return;
+	const beforeId = payload?.beforeId ? String(payload.beforeId) : "";
+	const position = String(payload?.position || "");
+	commit("调整图层", draft => {
+		let siblings = draft.nodes
+			.filter(node => node && !moved.includes(node.id) && (node.parentId || null) === targetParentId)
+			.sort((left, right) => (Number(left.z) || 0) - (Number(right.z) || 0));
+		let index = 0;
+		if (position === "inside") {
+			index = siblings.length;
+		} else if (beforeId) {
+			// beforeId 是显示顺序中应位于被移动节点下方的同级节点，升序插入位置为它的下一位。
+			const found = siblings.findIndex(node => node.id === beforeId);
+			index = found >= 0 ? found + 1 : siblings.length;
+		}
+		for (const id of moved) {
+			const node = findNode(draft, id);
+			if (!node) continue;
+			node.parentId = targetParentId;
+			const lower = siblings[index - 1];
+			const upper = siblings[index];
+			if (!lower && !upper) node.z = 0;
+			else if (!lower) node.z = (Number(upper.z) || 0) - 1;
+			else if (!upper) node.z = (Number(lower.z) || 0) + 1;
+			else node.z = ((Number(lower.z) || 0) + (Number(upper.z) || 0)) / 2;
+			siblings = [...siblings.slice(0, index), node, ...siblings.slice(index)];
+			index += 1;
+		}
+	});
 }
 
 function onPanelFocusNode(id) {
@@ -2857,6 +4112,21 @@ async function handleExport(id) {
 			const scale = matched ? Number(matched[1]) : 2;
 			await downloadCanvasPng(props.kind, doc.value, { filename: doc.value.title, scale });
 			ElMessage.success(`已导出 PNG（${scale}x）`);
+			return;
+		}
+		if (action.includes("pdf")) {
+			const selectionOnly = action.includes("selection");
+			if (selectionOnly && !selection.value.length && !selectedEdges.value.length) {
+				ElMessage.info("请先选择要导出的内容");
+				return;
+			}
+			await downloadCanvasPdf(props.kind, doc.value, {
+				filename: doc.value.title,
+				selectionOnly,
+				selection: [...selection.value],
+				edges: [...selectedEdges.value]
+			});
+			ElMessage.success("已打开打印窗口，请选择“另存为 PDF”");
 			return;
 		}
 		if (action.includes("json")) {
@@ -3183,15 +4453,6 @@ onBeforeUnmount(() => {
 					<input v-model="titleDraft" class="ns-canvas-title" :placeholder="kindLabel" spellcheck="false" @blur="commitTitle" @keydown.enter.prevent="onTitleEnter" />
 					<span class="ns-canvas-save-state" :class="{ 'is-dirty': dirty }">{{ dirty ? "未保存" : "已保存" }}</span>
 				</div>
-				<div class="ns-canvas-topbar-center">
-					<button type="button" class="ns-canvas-icon-btn" title="撤销 (Cmd/Ctrl+Z)" :disabled="!canUndo" @click="undo"><Undo2 :size="16" :stroke-width="1.8" /></button>
-					<button type="button" class="ns-canvas-icon-btn" title="重做 (Shift+Cmd/Ctrl+Z)" :disabled="!canRedo" @click="redo"><Redo2 :size="16" :stroke-width="1.8" /></button>
-					<span class="ns-canvas-divider"></span>
-					<button type="button" class="ns-canvas-icon-btn" title="缩小" @click="zoomOut"><Minus :size="15" :stroke-width="1.8" /></button>
-					<button type="button" class="ns-canvas-zoom" title="重置为 100%" @click="zoomReset">{{ zoomText }}</button>
-					<button type="button" class="ns-canvas-icon-btn" title="放大" @click="zoomIn"><Plus :size="15" :stroke-width="1.8" /></button>
-					<button type="button" class="ns-canvas-icon-btn" title="适应画布" @click="fit"><Scan :size="16" :stroke-width="1.8" /></button>
-				</div>
 				<div class="ns-canvas-topbar-right">
 					<button type="button" class="ns-canvas-text-btn" title="查看源码" @click="openSourceDrawer"><Code :size="15" :stroke-width="1.8" /> <span>源码</span></button>
 					<button type="button" class="ns-canvas-text-btn" title="复制画布 JSON" @click="copyJsonSource"><Copy :size="15" :stroke-width="1.8" /> <span>复制 JSON</span></button>
@@ -3203,6 +4464,8 @@ onBeforeUnmount(() => {
 								<el-dropdown-item command="png-1x">导出 PNG（1x）</el-dropdown-item>
 								<el-dropdown-item command="png-2x">导出 PNG（2x）</el-dropdown-item>
 								<el-dropdown-item command="png-3x">导出 PNG（3x）</el-dropdown-item>
+								<el-dropdown-item command="pdf-all">导出 PDF（整块）</el-dropdown-item>
+								<el-dropdown-item command="pdf-selection">导出 PDF（选中）</el-dropdown-item>
 								<el-dropdown-item command="copy-png">复制为图片</el-dropdown-item>
 								<template v-if="kind === 'mindmap'"><el-dropdown-item command="copy-markdown" divided>复制 Markdown 大纲</el-dropdown-item> <el-dropdown-item command="import-outline">导入大纲</el-dropdown-item></template>
 								<el-dropdown-item command="copy-json" divided>复制 JSON</el-dropdown-item>
@@ -3228,9 +4491,24 @@ onBeforeUnmount(() => {
 				</div>
 			</div>
 			<div class="ns-canvas-body">
-				<CanvasToolbar class="ns-canvas-toolbar" :kind="kind" :tool="tool" :can-undo="canUndo" :can-redo="canRedo" :zoom="viewport.zoom" :selection-count="selectionCount" @tool="onToolbarTool" @action="onToolbarAction" />
 				<div ref="stageHost" class="ns-canvas-stage-host">
-					<CanvasStage v-if="doc && scene" ref="stageRef" :scene="scene" :doc="doc" :kind="kind" :viewport="viewport" :selection="selection" :selected-edges="selectedEdges" :hover="hover" :marquee="marquee" :guides="guides" :connect-preview="connectPreview" :draw-preview="drawPreview" :editing-text="editingText" :mindmap-nodes="mindmapNodes" :drop-hint="dropHint" :path-anchors="pathAnchors" :dark="isDark" :read-only="false" :show-grid="showGrid" :grid-size="GRID_SIZE" :tool="tool" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @dblclick="onDblClick" @contextmenu="onContextMenu" @wheel="onWheel" @text-input="onTextInput" @text-commit="onTextCommit" @text-cancel="onTextCancel" @mindmap-toggle="toggleMindNodeById" @mindmap-add="onMindmapAdd" @drop="onStageDrop" />
+					<CanvasStage v-if="doc && scene" ref="stageRef" :scene="scene" :doc="doc" :kind="kind" :viewport="viewport" :selection="selection" :selected-edges="selectedEdges" :hover="hover" :marquee="marquee" :guides="guides" :connect-preview="connectPreview" :draw-preview="drawPreview" :editing-text="editingText" :mindmap-nodes="mindmapNodes" :drop-hint="dropHint" :path-anchors="pathAnchors" :dark="isDark" :read-only="false" :grid="gridType" :grid-color="gridColor" :background="backgroundColor" :grid-size="GRID_SIZE" :tool="tool" :animate-version="mindAnimVersion" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @dblclick="onDblClick" @contextmenu="onContextMenu" @wheel="onWheel" @text-input="onTextInput" @text-commit="onTextCommit" @text-cancel="onTextCancel" @mindmap-toggle="toggleMindNodeById" @mindmap-add="onMindmapAdd" @quick-create="onQuickCreate" @drop="onStageDrop" />
+					<div class="ns-canvas-float-history">
+						<button type="button" class="ns-canvas-float-btn" title="撤销" :disabled="!canUndo" @click="undo"><Undo2 :size="16" :stroke-width="1.8" /></button>
+						<button type="button" class="ns-canvas-float-btn" title="重做" :disabled="!canRedo" @click="redo"><Redo2 :size="16" :stroke-width="1.8" /></button>
+					</div>
+					<CanvasToolbar class="ns-canvas-float-tools" variant="vertical" :kind="kind" :tool="tool" :can-undo="canUndo" :can-redo="canRedo" :selection-count="selectionCount" @tool="onToolbarTool" @action="onToolbarAction" />
+					<div class="ns-canvas-float-view">
+						<button type="button" class="ns-canvas-float-btn" :class="{ active: tool === 'pan' }" title="抓手（按住空格临时平移）" @click="setTool('pan')"><Hand :size="16" :stroke-width="1.8" /></button>
+						<button type="button" class="ns-canvas-float-btn" title="适应画布" @click="fit"><Scan :size="16" :stroke-width="1.8" /></button>
+						<span class="ns-canvas-view-divider"></span>
+						<button type="button" class="ns-canvas-float-btn" title="缩小" @click="zoomOut"><Minus :size="15" :stroke-width="1.8" /></button>
+						<button type="button" class="ns-canvas-float-btn is-value" title="重置为 100%" @click="zoomReset">{{ zoomText }}</button>
+						<button type="button" class="ns-canvas-float-btn" title="放大" @click="zoomIn"><Plus :size="15" :stroke-width="1.8" /></button>
+						<span class="ns-canvas-view-divider"></span>
+						<button type="button" class="ns-canvas-float-btn" title="快捷键与帮助" @click="shortcutVisible = true"><HelpCircle :size="16" :stroke-width="1.8" /></button>
+					</div>
+					<CanvasSelectionToolbar v-if="selectionToolbar" :left="selectionToolbar.left" :top="selectionToolbar.top" :kind="kind" :count="selection.length" @action="onPanelAction" />
 					<div v-if="outlineVisible" class="ns-canvas-outline">
 						<div class="ns-canvas-float-head">
 							<span>大纲</span>
@@ -3257,6 +4535,8 @@ onBeforeUnmount(() => {
 							<button type="button" class="ns-canvas-export-item" @click="handleExport('png-1x')">导出 PNG（1x）</button>
 							<button type="button" class="ns-canvas-export-item" @click="handleExport('png-2x')">导出 PNG（2x）</button>
 							<button type="button" class="ns-canvas-export-item" @click="handleExport('png-3x')">导出 PNG（3x）</button>
+							<button type="button" class="ns-canvas-export-item" @click="handleExport('pdf-all')">导出 PDF（整块）</button>
+							<button type="button" class="ns-canvas-export-item" @click="handleExport('pdf-selection')">导出 PDF（选中）</button>
 							<button type="button" class="ns-canvas-export-item" @click="handleExport('copy-png')">复制为图片</button>
 							<button v-if="kind === 'mindmap'" type="button" class="ns-canvas-export-item" @click="handleExport('copy-markdown')">复制 Markdown 大纲</button>
 							<button v-if="kind === 'mindmap'" type="button" class="ns-canvas-export-item" @click="openOutlineImport">导入大纲</button>
@@ -3269,7 +4549,7 @@ onBeforeUnmount(() => {
 						<span>{{ kind === 'mindmap' ? '导图设置' : '属性' }}</span>
 						<button type="button" class="ns-canvas-close-btn" title="收起面板" @click="panelCollapsed = true"><X :size="14" :stroke-width="1.8" /></button>
 					</div>
-					<CanvasPropertyPanel v-if="doc" class="ns-canvas-panel-body" :kind="kind" :doc="doc" :selection="selection" :selected-edges="selectedEdges" :dark="isDark" @patch-style="onPatchStyle" @patch-edge="onPatchEdge" @patch-node="onPatchNode" @patch-doc="onPatchDoc" @action="onPanelAction" @select-node="onPanelSelectNode" @focus-node="onPanelFocusNode" @outline-toggle="onPanelOutlineToggle" @search="onPanelSearch" @export="onPanelExport" @import-outline="openOutlineImport" @copy-outline="copyMindmapOutline" />
+					<CanvasPropertyPanel v-if="doc" class="ns-canvas-panel-body" :kind="kind" :doc="doc" :selection="selection" :selected-edges="selectedEdges" :dark="isDark" @patch-style="onPatchStyle" @patch-edge="onPatchEdge" @patch-node="onPatchNode" @patch-doc="onPatchDoc" @apply-sticky-size="onApplyStickySize" @action="onPanelAction" @select-node="onPanelSelectNode" @select-nodes="onPanelSelectNodes" @delete-nodes="onPanelDeleteNodes" @layer-move="onLayerMove" @focus-node="onPanelFocusNode" @outline-toggle="onPanelOutlineToggle" @search="onPanelSearch" @export="onPanelExport" @import-outline="openOutlineImport" @copy-outline="copyMindmapOutline" />
 				</aside>
 				<button v-else type="button" class="ns-canvas-panel-fab" :class="{ 'is-floating': isNarrow }" title="展开属性面板" @click="panelCollapsed = false">属性</button>
 			</div>
@@ -3285,7 +4565,9 @@ onBeforeUnmount(() => {
 		<CanvasShapeLibrary :kind="kind" :x="shapeLib.x" :y="shapeLib.y" :visible="shapeLib.visible" @pick="onShapePick" @close="shapeLib.visible = false" />
 		<CanvasTemplatePicker :kind="kind" :visible="templatePickerVisible" @pick="onTemplatePick" @close="templatePickerVisible = false" />
 		<CanvasShortcutSheet :visible="shortcutVisible" @close="shortcutVisible = false" />
+		<CanvasImageCrop v-if="cropTarget" :src="cropTarget.src" :crop="cropTarget.style?.crop" :aspect="(Number(cropTarget.w) || 1) / (Number(cropTarget.h) || 1)" @confirm="applyImageCrop" @cancel="closeImageCrop" />
 		<CanvasContextMenu v-if="contextMenu.visible" :x="contextMenu.x" :y="contextMenu.y" :items="contextMenu.items" @select="onContextSelect" @close="contextMenu.visible = false" />
+		<CanvasPresentation v-if="presenting" :sections="presentSections" :scene="scene" :bounds="sceneBounds" :dark="isDark" :background="backgroundColor" :grid="gridType" :grid-color="gridColor" @close="closePresentation" />
 		<el-drawer v-model="sourceDrawer" title="画布源码" size="520px" append-to-body :z-index="3100">
 			<div class="ns-canvas-drawer">
 				<p class="ns-canvas-drawer-tip">修改后点击「应用」会按当前类型重新解析，解析失败会保留原画布。</p>
@@ -3396,13 +4678,6 @@ onBeforeUnmount(() => {
 	align-items: center;
 	gap: 8px;
 	min-width: 0;
-}
-
-.ns-canvas-topbar-center {
-	flex: 0 0 auto;
-	display: flex;
-	align-items: center;
-	gap: 2px;
 }
 
 .ns-canvas-topbar-right {
@@ -3607,10 +4882,6 @@ onBeforeUnmount(() => {
 	background: var(--ns-subtle);
 }
 
-.ns-canvas-toolbar {
-	flex: 0 0 44px;
-}
-
 .ns-canvas-stage-host {
 	position: relative;
 	flex: 1 1 auto;
@@ -3618,6 +4889,105 @@ onBeforeUnmount(() => {
 	min-height: 0;
 	overflow: hidden;
 	background: var(--ns-bg);
+}
+
+/* 左上角撤销/重做浮条 */
+.ns-canvas-float-history {
+	position: absolute;
+	left: 12px;
+	top: 10px;
+	z-index: 7;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	height: 32px;
+	padding: 0 4px;
+	border: 1px solid var(--ns-border);
+	border-radius: 8px;
+	background: var(--ns-surface);
+	box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+/* 左侧竖向主工具条，贴合语雀的悬浮布局 */
+.ns-canvas-float-tools {
+	position: absolute;
+	left: 12px;
+	top: 54px;
+	z-index: 7;
+	max-height: calc(100% - 70px);
+	overflow-y: auto;
+	overflow-x: hidden;
+	border: 1px solid var(--ns-border);
+	border-radius: 10px;
+	background: var(--ns-surface);
+	box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+	scrollbar-width: none;
+}
+
+.ns-canvas-float-tools::-webkit-scrollbar {
+	display: none;
+}
+
+/* 右上角视图控制簇 */
+.ns-canvas-float-view {
+	position: absolute;
+	right: 12px;
+	top: 10px;
+	z-index: 7;
+	display: flex;
+	align-items: center;
+	gap: 1px;
+	height: 32px;
+	padding: 0 4px;
+	border: 1px solid var(--ns-border);
+	border-radius: 8px;
+	background: var(--ns-surface);
+	box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+.ns-canvas-float-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--ns-text-secondary);
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.ns-canvas-float-btn:hover {
+	background: var(--ns-subtle);
+	color: var(--ns-text);
+}
+
+.ns-canvas-float-btn.active {
+	background: rgba(51, 112, 255, 0.12);
+	color: var(--ns-primary);
+}
+
+.ns-canvas-float-btn:disabled {
+	opacity: 0.35;
+	cursor: not-allowed;
+}
+
+.ns-canvas-float-btn.is-value {
+	width: auto;
+	min-width: 44px;
+	padding: 0 4px;
+	font-variant-numeric: tabular-nums;
+}
+
+.ns-canvas-view-divider {
+	width: 1px;
+	height: 16px;
+	margin: 0 3px;
+	background: var(--ns-border);
 }
 
 .ns-canvas-panel {
@@ -3798,9 +5168,9 @@ onBeforeUnmount(() => {
 /* ---------- 浮动面板 ---------- */
 .ns-canvas-outline {
 	position: absolute;
-	top: 12px;
-	right: 12px;
-	z-index: 5;
+	top: 10px;
+	left: 64px;
+	z-index: 8;
 	display: flex;
 	flex-direction: column;
 	width: 320px;
@@ -3831,9 +5201,9 @@ onBeforeUnmount(() => {
 
 .ns-canvas-stickers {
 	position: absolute;
-	top: 12px;
+	top: 54px;
 	right: 12px;
-	z-index: 5;
+	z-index: 8;
 	width: 260px;
 	overflow: hidden;
 	border-radius: 10px;
@@ -3869,9 +5239,9 @@ onBeforeUnmount(() => {
 
 .ns-canvas-export {
 	position: absolute;
-	top: 12px;
+	top: 54px;
 	right: 12px;
-	z-index: 5;
+	z-index: 8;
 	width: 200px;
 	overflow: hidden;
 	border-radius: 10px;
@@ -4006,10 +5376,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 900px) {
-	.ns-canvas-topbar-center {
-		display: none;
-	}
-
 	.ns-canvas-text-btn span {
 		display: none;
 	}

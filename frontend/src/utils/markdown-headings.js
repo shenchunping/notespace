@@ -43,6 +43,44 @@ export function extractHeadings(markdown) {
 }
 
 const TASK_ITEM = /^\s{0,3}[-*+]\s+\[([ xX])\]/;
+const CANVAS_LANGUAGES = new Set(["ns-board", "ns-flowchart", "ns-mindmap"]);
+
+// 取围栏起始行的语言标记，如 ```ns-board、~~~ns-flowchart。
+function fenceLanguage(line) {
+  const match = line.match(/^ {0,3}(?:`{3,}|~{3,})[ \t]*([^\s`~]+)?/);
+  return (match?.[1] || "").toLowerCase();
+}
+
+// 统计正文字符数：画布类围栏（含围栏行与整段内容）不计入，其余按 String.length 累计。
+export function countNoteChars(markdown) {
+  if (typeof markdown !== "string") return 0;
+  const parts = markdown.split(/(\r?\n)/);
+  let total = 0;
+  let fence = "";
+  let canvas = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i];
+    const newline = parts[i + 1] || "";
+    const match = line.match(FENCE);
+    if (fence) {
+      const closed = match && match[1][0] === fence[0] && match[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line);
+      if (!canvas) total += line.length + newline.length;
+      if (closed) {
+        fence = "";
+        canvas = false;
+      }
+      continue;
+    }
+    if (match) {
+      fence = match[1];
+      canvas = CANVAS_LANGUAGES.has(fenceLanguage(line));
+      if (!canvas) total += line.length + newline.length;
+      continue;
+    }
+    total += line.length + newline.length;
+  }
+  return total;
+}
 
 // 统计任务列表完成进度，跳过围栏代码块。
 export function countTaskItems(markdown) {

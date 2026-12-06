@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { Crepe, CrepeFeature } from "@milkdown/crepe";
 import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
-import { commandsCtx, editorViewCtx } from "@milkdown/kit/core";
+import { commandsCtx, editorViewCtx, parserCtx } from "@milkdown/kit/core";
 import { $prose, insert, replaceAll } from "@milkdown/kit/utils";
 import { blockquoteSchema, bulletListSchema, clearTextInCurrentBlockCommand, codeBlockSchema, headingSchema, hrSchema, listItemSchema, orderedListSchema, paragraphSchema, setBlockTypeCommand, wrapInBlockTypeCommand } from "@milkdown/kit/preset/commonmark";
 import { columnResizingPlugin } from "@milkdown/kit/preset/gfm";
@@ -34,6 +34,7 @@ import { countTaskItems } from "../utils/markdown-headings.js";
 import { isLinkCardUrl, linkCardInfo } from "../utils/link-card.js";
 import { listFoldPlugin } from "../utils/list-fold.js";
 import { extractPastedHtml } from "../utils/paste-clean.js";
+import { importGraphicsFromClipboard } from "../utils/canvas/import-yuque.js";
 import { parseAttachmentUrl, withFileSize } from "../utils/attachments.js";
 import { IMAGE_WIDTH_PRESETS, hasImageStyle, imageStyleClassList, parseImageStyle, withImageStyle } from "../utils/image-style.js";
 import { canMergeCells, canSplitCell, installTableClipboardProps, normalizeHtmlTables, readTableState, richTableExtensions, syncTableDom, tableCommands } from "../utils/rich-table.js";
@@ -119,6 +120,7 @@ const imageRatioValue = ref("");
 const imagePosValue = ref("c");
 let crepe = null;
 let editorView = null;
+let editorCtx = null;
 let proseEl = null;
 let hoveredBlock = null;
 let handlePointerStart = null;
@@ -245,6 +247,8 @@ const codeFullscreenPlugin = $prose(
 		}),
 );
 
+const BLOCK_MARKDOWN = /^(?: {0,3}#{1,6}[ \t]| {0,3}(?:```|~~~)| {0,3}[-*+][ \t]| {0,3}\d+[.)][ \t]| {0,3}>| {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$|\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$)/m;
+
 const pasteCleanPlugin = $prose(
 	() =>
 		new Plugin({
@@ -252,16 +256,54 @@ const pasteCleanPlugin = $prose(
 				handlePaste(view, event) {
 					if (event.clipboardData?.files?.length) return false;
 					if (view.state.selection.$from.parent.type.spec.code) return false;
+
 					const raw = event.clipboardData?.getData("text/html");
-					if (!raw) return false;
-					const html = extractPastedHtml(event.clipboardData).html;
-					if (!html) return false;
-					const container = document.createElement("div");
-					container.innerHTML = html;
-					const parsed = ProseDOMParser.fromSchema(view.state.schema).parse(container);
-					if (!parsed.content.size) return false;
-					view.dispatch(view.state.tr.replaceSelection(new Slice(parsed.content, 0, 0)).scrollIntoView());
-					return true;
+					if (raw) {
+						// 优先识别语雀画板 / SVG 图形，尝试转换为知间可编辑的 canvas code_block。
+						const graphics = importGraphicsFromClipboard(raw);
+						if (graphics && graphics.source && graphics.kind) {
+							const language = canvasLanguageOf(graphics.kind);
+							if (language && codeBlockSchema) {
+								const textNode = view.state.schema.text(graphics.source);
+								const codeBlock = codeBlockSchema.create({ language }, textNode);
+								const slice = new Slice(Fragment.from(codeBlock), 0, 0);
+								view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
+								ElMessage.success(`已导入${canvasLabelOf(graphics.kind)}，点击卡片可继续编辑`);
+								return true;
+							}
+						}
+
+						const html = extractPastedHtml(event.clipboardData).html;
+						if (html) {
+							const container = document.createElement("div");
+							container.innerHTML = html;
+							const parsed = ProseDOMParser.fromSchema(view.state.schema).parse(container);
+							if (parsed.content.size) {
+								view.dispatch(view.state.tr.replaceSelection(new Slice(parsed.content, 0, 0)).scrollIntoView());
+								return true;
+							}
+						}
+					}
+
+					// 没有可用的 HTML 片段时，纯文本若含块级 Markdown 标记（如语雀「复制为 Markdown」），按 Markdown 解析插入。
+					const text = event.clipboardData?.getData("text/plain") || "";
+					if (text && BLOCK_MARKDOWN.test(text) && editorCtx) {
+						let parsed;
+						try {
+							parsed = editorCtx.get(parserCtx)(text);
+						} catch {
+							return false;
+						}
+						if (!parsed?.content?.size) return false;
+						if (view.state.doc.textContent.trim() === "") {
+							view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, parsed.content).scrollIntoView());
+						} else {
+							view.dispatch(view.state.tr.replaceSelection(new Slice(parsed.content, 0, 0)).scrollIntoView());
+						}
+						return true;
+					}
+
+					return false;
 				},
 			},
 		}),
@@ -2889,8 +2931,39 @@ function runTableEdgeCommand(command) {
 	runTableCommand(command);
 }
 
+// Crepe 的 TableNodeView.update 在节点未变化时返回 false，ProseMirror 视为"无法复用"并销毁重建整个表格
+// node view。列宽手柄等内层装饰变化（悬停列边界）就会触发重建，重建期间 DOM 观察器 flush 可能将部分
+// 渲染的表格重新解析回文档，导致拖拽列宽时后方行被截断丢失。这里包装工厂函数：节点未变化时直接复用。
+function patchTableNodeViewReuse(view) {
+	if (!view?.nodeViews) return;
+	const factory = view.nodeViews.table;
+	if (typeof factory !== "function" || factory.__nsReusePatched) return;
+	const wrapped = function (node, viewRef, getPos, outerDeco, innerDeco) {
+		const nodeView = factory(node, viewRef, getPos, outerDeco, innerDeco);
+		const originalUpdate = nodeView.update;
+		nodeView.update = function (nextNode, nextOuterDeco, nextInnerDeco, nextView) {
+			if (
+				nextNode &&
+				nodeView.node &&
+				nextNode.type === nodeView.node.type &&
+				nextNode.sameMarkup(nodeView.node) &&
+				nextNode.content.eq(nodeView.node.content)
+			) {
+				return true;
+			}
+			return originalUpdate(nextNode);
+		};
+		return nodeView;
+	};
+	wrapped.__nsReusePatched = true;
+	view.nodeViews.table = wrapped;
+}
+
 function setupBlockInteractions() {
-	editorView = crepe.editor.action((ctx) => ctx.get(editorViewCtx));
+	editorView = crepe.editor.action((ctx) => {
+		editorCtx = ctx;
+		return ctx.get(editorViewCtx);
+	});
 	proseEl = editorView?.dom ?? null;
 	proseEl?.addEventListener("mousemove", handleProseMouseMove);
 	proseEl?.addEventListener("mouseleave", scheduleHideTableEdge);
@@ -3199,6 +3272,7 @@ onMounted(async () => {
 	// Crepe 7.23 的 table feature 只注册 tableBlock，未启用 prosemirror-tables 的列宽拖拽，这里补一次。
 	crepe.editor.use(columnResizingPlugin);
 	await crepe.create();
+	patchTableNodeViewReuse(crepe.editor.action((ctx) => ctx.get(editorViewCtx)));
 	if (disposed) {
 		crepe.destroy();
 		crepe = null;

@@ -11,6 +11,15 @@ import {
 
 const problem = (message, status = 400) =>
   Object.assign(Error(message), { status });
+const timestamp = (value) => {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.round(num) : null;
+};
+const sameTimestamp = (a, b) => {
+  const left = timestamp(a);
+  const right = timestamp(b);
+  return left !== null && right !== null && Math.abs(left - right) <= 2;
+};
 const titleOf = (key) => key.split("/").at(-1).replace(/\.md$/i, "");
 const UNTITLED = "未命名笔记";
 export class NoteResources {
@@ -73,7 +82,7 @@ export class NoteResources {
       type: "note",
       title: titleOf(key),
       content: await fs.readFile(await safePath(this.notes, key), "utf8"),
-      modified: stat.mtimeMs,
+      modified: timestamp(stat.mtimeMs),
       ...this.access(token).describe(key),
     };
   }
@@ -158,13 +167,17 @@ export class NoteResources {
     let old = null,
       previous;
     try {
-      old = (await fs.stat(source)).mtimeMs;
+      old = timestamp((await fs.stat(source)).mtimeMs);
       previous = await fs.readFile(source, "utf8");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    if (body.modified !== old)
-      throw problem("笔记已被其他窗口或外部程序修改，请重新加载", 409);
+    if (old !== null) {
+      if (body.modified === null || body.modified === undefined)
+        throw problem("缺少笔记版本号，请刷新后重试", 400);
+      if (!sameTimestamp(body.modified, old))
+        throw problem("笔记已被其他窗口或外部程序修改，请重新加载", 409);
+    }
     if (to !== from) {
       try {
         const real = await fs.realpath(target);
@@ -187,7 +200,7 @@ export class NoteResources {
     return {
       path: to,
       title: titleOf(to),
-      modified: (await fs.stat(target)).mtimeMs,
+      modified: timestamp((await fs.stat(target)).mtimeMs),
       ...this.access(token).describe(to),
     };
   }
@@ -283,7 +296,7 @@ export class NoteResources {
   }
   async snapshot(body, token) {
     const note = await this.getNote(body.path, token);
-    if (body.modified !== note.modified)
+    if (!sameTimestamp(body.modified, note.modified))
       throw problem("笔记已更新，请刷新后再创建快照", 409);
     this.database.addVersion(note.path, note.content, "手动快照", {
       force: true,
@@ -293,7 +306,7 @@ export class NoteResources {
   async restore(body, token) {
     const version = await this.version(body.path, body.id, token),
       current = await this.getNote(body.path, token);
-    if (body.modified !== current.modified)
+    if (!sameTimestamp(body.modified, current.modified))
       throw problem("笔记已更新，请重新加载后再恢复", 409);
     this.database.addVersion(current.path, current.content, "恢复前", {
       force: true,

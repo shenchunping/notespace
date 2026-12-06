@@ -1,0 +1,64 @@
+# Tasks
+
+- [x] Task 1: 目录树展示笔记节点与数量（P0）。
+  - [x] SubTask 1.1: 扩展 `tree` computed：文件夹节点增加 `noteCount`（直属笔记数），并把直属笔记作为子节点（`type: "note"`、`label` 为笔记名），子文件夹在前、笔记在后；笔记按名称自然排序。
+  - [x] SubTask 1.2: 目录树 `@node-click` 按节点类型分发：笔记节点调用 `openNote`，文件夹节点继续调用 `openFolder`；笔记节点右键打开笔记菜单，文件夹节点右键打开文件夹菜单。
+  - [x] SubTask 1.3: 选中态：笔记节点与当前打开笔记一致时高亮；祖先文件夹在打开其子笔记时显示归属高亮；文件夹仍按 `folder` 显示当前态。
+  - [x] SubTask 1.4: 模板增加数量徽标与笔记图标，「更多」按钮只对文件夹节点显示；补充 `.tree-row` 笔记、归属、数量与图标样式。
+- [x] Task 2: 目录折叠记忆与全部展开/收起（P0）。
+  - [x] SubTask 2.1: 新增 `folderTreeRef`、`treeKey`、`expandedKeys`；初始值取 `localStorage` 的 `notespace:tree-expanded`，无记录时取一级文件夹路径；移除 `default-expand-all`，改用 `:default-expanded-keys`。
+  - [x] SubTask 2.2: 监听 `@node-expand` / `@node-collapse` 更新并持久化展开集合；目录数据变化时清理不存在路径，但保留用户手动的折叠状态。
+  - [x] SubTask 2.3: 在目录区增加「全部展开 / 全部收起」按钮，更新集合、持久化并递增 `treeKey` 强制刷新树；补充按钮样式与移动端可见性。
+- [x] Task 3: 目录搜索（P1）。
+  - [x] SubTask 3.1: 新增目录搜索词 `folderQuery`、`treeRef` 的 `filter-node-method` 与 watch：匹配文件夹名和笔记名（含路径）；清空时取消过滤。
+  - [x] SubTask 3.2: 目录区顶部增加搜索输入框（`Search` 前缀、clearable、`Esc` 清空）；关键词无匹配时显示「没有匹配的目录」空状态。
+  - [x] SubTask 3.3: 过滤命中时保留祖先层级并自动展开；清空后恢复原有折叠状态；补充搜索框与空状态样式。
+- [x] Task 4: 目录拖拽移动与排序（P1）。
+  - [x] SubTask 4.1: 目录树启用 `draggable`，`allow-drag` 仅允许文件夹；`allow-drop` 禁止拖入自身/后代，允许文件夹内部放置与前后放置（前后放置的目标父级按被放置节点计算）。
+  - [x] SubTask 4.2: 新增 `folderOrder`（`localStorage` 键 `notespace:folder-order`，按父路径保存文件夹顺序）；`tree` computed 按自定义顺序排序，未记录的文件夹按名称排序。
+  - [x] SubTask 4.3: `@node-drop` 区分移动与排序：父级变化调用 `/move` 并刷新；同一父级仅更新本地顺序并持久化；移动后清理失效路径，同步当前浏览位置到新路径。
+  - [x] SubTask 4.4: 上传中阻止拖拽；请求失败用 `ElMessage` 提示并 `load()` 恢复真实结构；补充拖拽目标与拖拽中样式。
+- [x] Task 5: 列表派生数据（摘要、相对时间、日期分组）（P0）。
+  - [x] SubTask 5.1: 新增 `frontend/src/utils/note-list.js`，导出 `noteExcerpt(markdown, limit)`、`formatRelativeTime(value, now)`、`groupNotesByDate(notes, field, now)`；摘要跳过画布类围栏整段并移除常见 Markdown 标记，空白折叠，超长截断。
+  - [x] SubTask 5.2: 在 `WorkspaceLayout.vue` 引入该工具与 `countNoteChars`；新增 `noteCards` computed，为每篇笔记补充 `name`、`excerpt`、`chars`、`relativeModified`。
+  - [x] SubTask 5.3: 新增 `noteGroups` computed：仅当开启日期分组且排序为 `updated`/`created` 时按今天、昨天、本周、更早分组，否则为 `null`；加锁且无 `content` 的笔记摘要显示占位、字数显示 `—`。
+- [x] Task 6: 列表展示与密度切换（P0）。
+  - [x] SubTask 6.1: 列表选项增加「紧凑 / 舒适」密度选择与「按日期分组」开关；`listView` 在无历史偏好时默认 `comfortable`，选择后写入 `notespace:list-options`。
+  - [x] SubTask 6.2: 舒适密度卡片渲染两行摘要、相对时间、字数与可选所在文件夹；紧凑密度只显示标题与单行元信息，不渲染摘要。
+  - [x] SubTask 6.3: 列表渲染改为支持分组：有 `noteGroups` 时渲染分组标题与组内卡片，否则保持平铺；键盘导航继续基于扁平 `notes` 顺序。
+  - [x] SubTask 6.4: 补充紧凑/舒适、摘要、元信息、分组标题（粘性）样式；「显示日期」文案改为「显示所在文件夹」，修改时间改为始终展示。
+- [x] Task 7: 列表快捷筛选（P1）。
+  - [x] SubTask 7.1: 新增 `includeChildren`（默认 `true`）、`onlyFavorites`（默认 `false`）并在 `notes` computed 中生效；同步写入列表偏好。
+  - [x] SubTask 7.2: 列表选项增加两个开关；有关键词或非默认筛选时展示范围提示与「清除筛选」，清除后仅收藏关闭、包含子文件夹开启、关键词清空。
+  - [x] SubTask 7.3: 数量文案使用过滤后的 `notes.length`；空状态按「搜索无结果 / 仅收藏为空 / 当前目录为空」区分。
+  - [x] SubTask 7.4: 补充筛选标签、范围提示与空状态样式，保证与现有列表选项弹层风格一致。
+- [x] Task 8: 列表批量选择与操作（P1）。
+  - [x] SubTask 8.1: 新增 `selectionMode`、`checkedNotePaths`、全选/半选计算与进出选择模式逻辑；选择模式下点击卡片或 `Enter` 切换选中，`Esc` 退出，卡片显示复选框。
+  - [x] SubTask 8.2: 列表头部增加「选择」入口；选择模式下显示批量工具条（全选、已选数量、移动、移入回收站、取消），样式复用回收站批量工具条。
+  - [x] SubTask 8.3: 扩展 `itemForm` 支持 `mode: "batch-move"` 与 `paths`；弹窗隐藏名称输入、显示目标文件夹选择与数量；提交时逐一 `/move`，同名跳过并汇总提示，当前打开笔记被移动后同步路径。
+  - [x] SubTask 8.4: 批量删除一次确认后逐一 `/delete`，清理选中与失效浏览位置、刷新列表；完成后退出选择模式并提示结果。
+- [x] Task 9: 拖拽笔记到目录（P2）。
+  - [x] SubTask 9.1: 笔记卡片启用 `draggable`（移动端禁用），`dragstart` 记录 `draggingNote` 并写入 `dataTransfer`，`dragend` 清理状态。
+  - [x] SubTask 9.2: 目录文件夹行与「全部笔记」入口接收 `dragover`/`dragleave`/`drop`；放置时校验上传中、同目录、重名，调用 `/move`，同步当前打开笔记路径并 `load()`。
+  - [x] SubTask 9.3: 拖拽经过目录时显示可放置高亮；同目录提示「已在该文件夹」，重名提示且不覆盖，失败用 `ElMessage` 提示并刷新。
+- [x] Task 10: 静态验证与文档同步（P1）。
+  - [x] SubTask 10.1: 全局检索确认：目录树不再使用 `default-expand-all`；`listView` 有实际样式与选项；批量移动/删除无重复确认逻辑；笔记拖拽与文件夹拖拽事件互不干扰。
+  - [x] SubTask 10.2: 检查 Vue 模板 Tab 缩进与起始标签同行属性；必要时运行 `npm run format:templates` 仅整理模板区域。
+  - [x] SubTask 10.3: 在 `docs/editor-roadmap.md` 变更记录补充本次目录与列表优化范围。
+  - [x] SubTask 10.4: 逐项核对 `checklist.md`，全部勾选后交付。
+
+- [x] Task 11: 验收发现的缺陷修复（P0）。
+  - [x] SubTask 11.1: `formatRelativeTime` 第 7 天仍显示「7 天前」，第 8 天起显示本地日期。
+  - [x] SubTask 11.2: 选择模式下 `Esc` 在列表任意焦点位置都能退出选择模式（输入框与弹窗场景保持原有优先级）。
+  - [x] SubTask 11.3: 文件夹拖拽移动后，若当前浏览位置随之变化，同步更新 `rememberNavigation` 的 folder 缓存。
+  - [x] SubTask 11.4: 键盘 `↑↓` 导航按分组后的可视顺序移动，`keyboard-active` 与可视卡片一致。
+  - [x] SubTask 11.5: 目录搜索空状态只统计树内节点，不把根级笔记计入命中。
+
+# Task Dependencies
+
+- Task 2、Task 3、Task 4、Task 9 依赖 Task 1（目录树数据与节点结构）。
+- Task 6、Task 7、Task 8 依赖 Task 5（列表派生数据）。
+- Task 8 依赖 Task 6（卡片结构与密度样式）。
+- Task 10 依赖 Task 1–9 全部完成。
+- Task 11 依赖 Task 10 的验收结果，完成后重新核对 checklist.md。
+- Task 5 与 Task 1–4 无文件级依赖，可并行；Task 9 可与 Task 6–8 并行。
