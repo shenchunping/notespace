@@ -9,7 +9,12 @@
         "build": "vite build --config frontend/vite.config.js",
         "format:templates": "node scripts/format-vue-templates.mjs",
         "pack": "node scripts/pack.mjs",
-        "pack:fpk": "node scripts/build-fpk.mjs"
+        "pack:fpk": "node scripts/build-fpk.mjs",
+        "verify:ai": "node --test tests/ai/provider.test.mjs tests/ai/chat-references.test.mjs tests/ai/chat-autonomous.test.mjs tests/ai/chat-spec.test.mjs tests/ai/conversation-history.test.mjs tests/ai/message-parts.test.mjs tests/ai/summary.test.mjs tests/ai/memory.test.mjs tests/agent/agent.test.mjs",
+        "verify:skills": "node --test tests/skills/skills.test.mjs",
+        "verify:references": "node --test tests/references/reference.test.mjs tests/references/references-context.test.mjs tests/references/reference-preview.test.mjs",
+        "verify:mcp": "node --test tests/mcp/server.test.mjs tests/mcp/client.test.mjs",
+        "verify:all": "node --test tests/ai/provider.test.mjs tests/ai/chat-references.test.mjs tests/ai/chat-autonomous.test.mjs tests/ai/chat-spec.test.mjs tests/ai/conversation-history.test.mjs tests/ai/message-parts.test.mjs tests/ai/summary.test.mjs tests/ai/memory.test.mjs tests/agent/agent.test.mjs tests/skills/skills.test.mjs tests/references/reference.test.mjs tests/references/references-context.test.mjs tests/references/reference-preview.test.mjs tests/mcp/server.test.mjs tests/mcp/client.test.mjs tests/knowledge-base/kb.test.mjs tests/canvas/proposal.test.mjs tests/canvas/ai-draw-scenarios.test.mjs tests/ai/note-reading.test.mjs"
     },
     "dependencies": {
         "@element-plus/icons-vue": "^2.3.2",
