@@ -38,6 +38,7 @@ import { importGraphicsFromClipboard } from "../utils/canvas/import-yuque.js";
 import { parseAttachmentUrl, withFileSize } from "../utils/attachments.js";
 import { IMAGE_WIDTH_PRESETS, hasImageStyle, imageStyleClassList, parseImageStyle, withImageStyle } from "../utils/image-style.js";
 import { canMergeCells, canSplitCell, installTableClipboardProps, normalizeHtmlTables, readTableState, richTableExtensions, syncTableDom, tableCommands } from "../utils/rich-table.js";
+import { anchorFromBlock, highlightAnchor, parseReferenceHref, resolveAnchorElement } from "../utils/note-reference.js";
 
 const props = defineProps({
 	modelValue: { type: String, default: "" },
@@ -50,7 +51,7 @@ const props = defineProps({
 	wordCount: { type: Number, default: 0 },
 	saveStatus: { type: String, default: "" },
 });
-const emit = defineEmits(["update:modelValue", "update:title", "title-commit", "title-enter", "request-attachment"]);
+const emit = defineEmits(["update:modelValue", "update:title", "title-commit", "title-enter", "request-attachment", "open-reference", "copy-reference", "ai-action"]);
 
 const headingOptions = [
 	{ label: "正文", level: null },
@@ -81,6 +82,8 @@ const localFileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height
 const emojiToolIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM8.5 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5c2.33 0 4.31-1.46 5.11-3.5H6.89c.8 2.04 2.78 3.5 5.11 3.5Z"/></svg>`;
 const inlineMathIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M4 5h9v2H6.8l3.7 4.6L6 17h7.2v2H4l4.7-6.4L4 5Zm13 0h3v2h-3V5Zm0 6h3v2h-3v-2Zm0 6h3v2h-3v-2Z"/></svg>`;
 const wrapIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M4 5h16v2H4V5Zm0 6h12a3 3 0 1 1 0 6h-2v-2h2a1 1 0 1 0 0-2H4v-2Zm0 6h5v2H4v-2Z"/></svg>`;
+const referenceIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M10.6 6.4 9.2 5 6.7 7.5a4.5 4.5 0 0 0 0 6.4l1.4 1.4 1.4-1.4-1.4-1.4a2.5 2.5 0 0 1 0-3.6l2.5-2.5Zm2.8 11.2 2.5-2.5a4.5 4.5 0 0 0 0-6.4L14.5 7.3l-1.4 1.4 1.4 1.4a2.5 2.5 0 0 1 0 3.6l-2.5 2.5 1.4 1.4ZM8.5 12.5l6-6 1.4 1.4-6 6-1.4-1.4Z"/></svg>`;
+const aiActionIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="m3.5 20.5 10-10 1.4 1.4-10 10-1.4-1.4ZM17 2l.9 2.1L20 5l-2.1.9L17 8l-.9-2.1L14 5l2.1-.9L17 2Zm3 7 .6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4L18 11l1.4-.5L20 9Z"/></svg>`;
 
 function withTooltip(icon, label) {
 	return icon.replace(">", `><title>${label}</title>`);
@@ -2237,6 +2240,157 @@ function insertMarkdown(markdown) {
 	focus();
 }
 
+function insertReference(markdown) {
+	insertMarkdown(markdown);
+}
+
+function collectSelectionBlocks(doc) {
+	const blocks = [];
+	const stack = [];
+	let index = 0;
+	const add = (node, from, kind, level) => {
+		blocks.push({
+			from,
+			to: from + node.nodeSize,
+			text: node.textContent || "",
+			headingPath: stack.map((item) => item.text),
+			index,
+			kind,
+			level: level || 0,
+		});
+		index += 1;
+	};
+	const walk = (parent, base) => {
+		parent.forEach((node, offset) => {
+			const from = base + offset;
+			const name = node.type.name;
+			if (name === "heading") {
+				const level = node.attrs.level || 1;
+				const text = (node.textContent || "").trim();
+				while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+				if (text) stack.push({ level, text });
+				index = 0;
+				add(node, from, "heading", level);
+			} else if (name === "bullet_list" || name === "ordered_list") {
+				node.forEach((item, itemOffset) => {
+					if (item.type.name === "list_item") add(item, from + 1 + itemOffset, "list", 0);
+				});
+			} else if (name === "blockquote") {
+				node.forEach((child, childOffset) => {
+					add(child, from + 1 + childOffset, "quote", 0);
+				});
+			} else if (name === "table") {
+				add(node, from, "table", 0);
+			} else if (name === "code_block" || name === "fence") {
+				add(node, from, "code", 0);
+			} else if (name === "paragraph" || node.isTextblock) {
+				add(node, from, "paragraph", 0);
+			} else if (node.isBlock && (node.textContent || "").trim()) {
+				add(node, from, "paragraph", 0);
+			}
+		});
+	};
+	walk(doc, 0);
+	return blocks;
+}
+
+function selectionAnchorInfo(view) {
+	const state = view.state;
+	const { from, to } = state.selection;
+	const text = state.doc.textBetween(from, to, "\n", "\n");
+	const blocks = collectSelectionBlocks(state.doc);
+	const pos = Math.min(from, state.doc.content.size);
+	const block =
+		blocks.find((item) => pos >= item.from && pos < item.to) ||
+		blocks.find((item) => pos <= item.to) ||
+		blocks[blocks.length - 1];
+	const headingPath = block?.headingPath || [];
+	const index = block?.index ?? 0;
+	const quote = (block?.text || "").trim().slice(0, 80);
+	return { text, headingPath, index, quote, anchor: anchorFromBlock({ headingPath, quote, index }) };
+}
+
+function getSelectionText() {
+	if (!crepe || !ready || disposed) return "";
+	const text = crepe.editor.action((ctx) => selectionAnchorInfo(ctx.get(editorViewCtx)).text);
+	return typeof text === "string" ? text : "";
+}
+
+function getSelectionAnchorInfo() {
+	if (!crepe || !ready || disposed) return null;
+	return crepe.editor.action((ctx) => selectionAnchorInfo(ctx.get(editorViewCtx))) || null;
+}
+
+function copyReferenceSelection(ctx) {
+	const info = selectionAnchorInfo(ctx.get(editorViewCtx));
+	if (!info?.text?.trim()) {
+		ElMessage.info("请先选中需要引用的文字");
+		return;
+	}
+	emit("copy-reference", { text: info.text, anchor: info });
+}
+
+function aiActionSelection(ctx) {
+	const info = selectionAnchorInfo(ctx.get(editorViewCtx));
+	if (!info?.text?.trim()) {
+		ElMessage.info("请先选中需要处理的文字");
+		return;
+	}
+	emit("ai-action", { text: info.text, anchor: info.anchor, headingPath: info.headingPath, index: info.index, quote: info.quote });
+}
+
+function replaceSelection(markdown) {
+	const text = String(markdown ?? "");
+	if (!text || disposed) return;
+	if (!crepe || !ready) {
+		emit("update:modelValue", `${props.modelValue ?? ""}${text}`);
+		return;
+	}
+	crepe.editor.action((ctx) => {
+		const view = ctx.get(editorViewCtx);
+		const { state } = view;
+		const { from, to } = state.selection;
+		let slice = null;
+		try {
+			const node = ctx.get(parserCtx)(text);
+			slice = node.slice(0, node.content.size);
+		} catch {
+			slice = null;
+		}
+		let tr = null;
+		try {
+			tr = slice ? state.tr.replaceSelection(slice) : state.tr.insertText(text, from, to);
+		} catch {
+			tr = state.tr.insertText(text, from, to);
+		}
+		if (!tr) return;
+		view.dispatch(tr.scrollIntoView());
+		view.focus();
+	});
+}
+
+function jumpToAnchor(anchor) {
+	const root = rootEl.value;
+	if (!root) return { found: false, exact: false };
+	const result = resolveAnchorElement(root, anchor);
+	if (!result) return { found: false, exact: false };
+	result.element.scrollIntoView({ block: "center" });
+	highlightAnchor(result.element);
+	return { found: true, exact: result.exact };
+}
+
+function handleReferenceClick(event) {
+	const target = event.target;
+	if (!(target instanceof Element)) return;
+	const link = target.closest("a[href]");
+	if (!link) return;
+	const reference = parseReferenceHref(link.getAttribute("href"));
+	if (!reference) return;
+	event.preventDefault();
+	event.stopPropagation();
+	emit("open-reference", reference);
+}
+
 function undo() {
 	if (!crepe || !ready || disposed) return;
 	crepe.editor.action((ctx) => ctx.get(commandsCtx).call(undoCommand.key));
@@ -3249,6 +3403,18 @@ onMounted(async () => {
 					active: () => false,
 					onRun: (ctx) => clearFormat(ctx),
 				});
+				builder.getGroup("function").addItem("copyReference", {
+					icon: referenceIcon,
+					label: "复制引用",
+					active: () => false,
+					onRun: (ctx) => copyReferenceSelection(ctx),
+				});
+				builder.getGroup("function").addItem("aiAction", {
+					icon: aiActionIcon,
+					label: "AI 处理",
+					active: () => false,
+					onRun: (ctx) => aiActionSelection(ctx),
+				});
 			},
 		},
 		[CrepeFeature.Placeholder]: { text: props.placeholder, mode: "block" },
@@ -3416,11 +3582,11 @@ watch(isDark, () => {
 	refreshCanvasCardPreviews();
 });
 
-defineExpose({ getMarkdown, insertMarkdown, undo, redo, focus, focusTitle, focusStart, toggleCodeFullscreen });
+defineExpose({ getMarkdown, insertMarkdown, insertReference, replaceSelection, getSelectionText, getSelectionAnchorInfo, jumpToAnchor, undo, redo, focus, focusTitle, focusStart, toggleCodeFullscreen });
 </script>
 
 <template>
-	<div class="wysiwyg-editor" @wheel="handleWheel" @click="handleToolbarClick" @dragover.prevent @paste.capture="handlePaste" @drop.capture="handleDrop" @load.capture="handleImageLoad">
+	<div class="wysiwyg-editor" @wheel="handleWheel" @click.capture="handleReferenceClick" @click="handleToolbarClick" @dragover.prevent @paste.capture="handlePaste" @drop.capture="handleDrop" @load.capture="handleImageLoad">
 		<div ref="titleHost" class="editor-title-host">
 			<input ref="titleEl" class="editor-title-input" :value="title" :placeholder="titlePlaceholder" aria-label="笔记标题" spellcheck="false" @input="emit('update:title', $event.target.value)" @keydown.enter.prevent="emit('title-enter')" @blur="emit('title-commit')" />
 			<div class="editor-title-meta">

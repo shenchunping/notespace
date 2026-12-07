@@ -16,6 +16,7 @@ import {
 	MoreFilled,
 	Share,
 	Check,
+	Collection,
 	Refresh,
 	Download,
 	Lock,
@@ -39,21 +40,32 @@ import {
 	Printer,
 	DocumentCopy,
 	Loading,
+	Connection,
+	ChatDotRound,
+	MagicStick,
 } from "@element-plus/icons-vue";
 import { api, uploadFile } from "../api/client.js";
+import { consolidateAiMemories, fetchAiProviders, fetchAiSettings, fetchAiSkills } from "../api/ai.js";
 import { createSaveQueue } from "../utils/save-queue.js";
 import { extractAttachments, parseAttachmentUrl, withFileSize } from "../utils/attachments.js";
 import { createUploadId } from "../utils/browser-compat.js";
 import MarkdownEditor from "../components/MarkdownEditor.vue";
 import MarkdownPreview from "../components/MarkdownPreview.vue";
+import NoteReferencePicker from "../components/NoteReferencePicker.vue";
 import ShareManagement from "../components/ShareManagement.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import EditorOutline from "../components/EditorOutline.vue";
 import TypographySettings from "../components/TypographySettings.vue";
+import AiSettingsDialog from "../components/ai/AiSettingsDialog.vue";
+import AiAssistantPanel from "../components/ai/AiAssistantPanel.vue";
+import KnowledgeBaseDialog from "../components/ai/KnowledgeBaseDialog.vue";
+import AiActionPopover from "../components/ai/AiActionPopover.vue";
 import { submitFormOnEnter } from "../utils/form-submit.js";
 import { exportPreviewToPdf } from "../utils/export-pdf.js";
 import { exportPreviewToWord } from "../utils/export-word.js";
 import { countTaskItems, countNoteChars } from "../utils/markdown-headings.js";
+import { buildReferenceMarkdown, createReferenceHref } from "../utils/note-reference.js";
+import { buildCanvasFromProposal } from "../utils/ai-canvas-proposal.js";
 import { noteExcerpt, formatRelativeTime, groupNotesByDate } from "../utils/note-list.js";
 import { themePreference, isDark, editorTheme, toggleTheme } from "../stores/theme.js";
 import { readNoteTypography, typographyVars, globalTypography } from "../stores/typography.js";
@@ -148,6 +160,10 @@ const state = ref({
 	title = ref(""),
 	content = ref(""),
 	editorRef = ref(null),
+	previewRef = ref(null),
+	referencePicker = ref(false),
+	pendingReferenceSelection = ref(null),
+	referenceFlash = ref(""),
 	editorSession = ref(0),
 	saveStatus = ref("已保存"),
 	mode = ref("edit"),
@@ -223,6 +239,8 @@ function syncFullscreen() {
 	isFullscreen.value = Boolean(document.fullscreenElement);
 }
 const settings = ref(false),
+	aiSettings = ref(false),
+	knowledgeDialog = ref(false),
 	shareManagementOpen = ref(false),
 	attachmentDialog = ref(false),
 	shareDialog = ref(false),
@@ -232,6 +250,19 @@ const settings = ref(false),
 	shareBusy = ref(false),
 	jobs = ref([]),
 	backupBusy = ref(false);
+const aiPanel = ref(false),
+	aiAction = ref({ open: false, task: "", instruction: "", selection: "", providerId: "", model: "" }),
+	aiProviders = ref([]),
+	aiSkills = ref([]),
+	aiSelectionText = ref(""),
+	aiConfigLoading = ref(false);
+const aiSettingsData = ref({
+	defaultProviderId: "",
+	defaultModel: "",
+	taskModels: { writing: "", agent: "", canvas: "" },
+	contextBudget: 24000,
+	attachCanvasImages: false,
+});
 const shareExpiryOptions = [
 	{ label: "长期", hours: 0 },
 	{ label: "3 天", hours: 72 },
@@ -241,6 +272,8 @@ const shareExpiryOptions = [
 const itemDialog = ref(false),
 	itemBusy = ref(false),
 	itemForm = ref({ kind: "note", name: "", parent: "", from: "", mode: "create" });
+const markdownInput = ref(null),
+	importBusy = ref(false);
 const lockView = ref(null),
 	lockPath = ref(""),
 	unlockPath = ref(""),
@@ -569,6 +602,8 @@ const editorMenuItems = computed(() => {
 	const fileItems = noteMenuItems(selected.value).filter((item) => item.command !== "favorite").map((item, index) => ({ ...item, divided: index === 0 || item.divided }));
 	return [
 		{ command: "save", label: "保存笔记", icon: Check, disabled: saveStatus.value === "已保存" },
+		{ command: "insert-reference", label: "插入引用", icon: Connection },
+		{ command: "ai-panel", label: "AI 助手", icon: ChatDotRound },
 		{ command: "attachment", label: "附件（" + attachments.value.length + "）", icon: Paperclip },
 		{ command: "upload", label: "上传文件", icon: UploadFilled, disabled: uploading.value },
 		...fileItems,
@@ -643,6 +678,8 @@ async function resourceCommand(command, path) {
 			path = selected.value.path;
 		}
 		if (command === "save") await manualSave();
+		else if (command === "insert-reference") openReferencePicker();
+		else if (command === "ai-panel") await openAiPanel();
 		else if (command === "attachment") attachmentDialog.value = true;
 		else if (command === "upload") pickAttachmentFiles();
 		else if (command === "new") await newItem("note", path.split("/").slice(0, -1).join("/"));
@@ -1173,6 +1210,11 @@ watch([section, folderUnlock], () => {
 const sectionTitle = computed(() => (section.value === "trash" ? "回收站" : section.value === "favorites" ? "我的收藏" : folder.value.split("/").at(-1) || "全部笔记"));
 const uploading = computed(() => activeUploads.value > 0);
 const attachments = computed(() => extractAttachments(content.value, state.value.attachments));
+const referenceNotes = computed(() =>
+	state.value.entries
+		.filter((entry) => entry.type === "note")
+		.map((entry) => ({ ...entry, title: entry.title || noteName(entry.path) })),
+);
 const formatSize = (size) => (size === undefined ? "" : size < 1024 ? size + " B" : size < 1048576 ? (size / 1024).toFixed(1) + " KB" : (size / 1048576).toFixed(1) + " MB");
 async function act(fn) {
 	error.value = "";
@@ -1335,6 +1377,287 @@ async function openNote(note) {
 		if (loadingNavigation.value === navigation) loadingNavigation.value = 0;
 	}
 }
+function openAiSettings() {
+	settings.value = false;
+	aiSettings.value = true;
+}
+function openNoteFromAiSettings(path) {
+	aiSettings.value = false;
+	knowledgeDialog.value = false;
+	act(() => openNote({ path }));
+}
+const AI_SELECTION_TASKS = new Set(["proofread", "punctuation", "polish", "rewrite", "expand", "condense", "translate", "continue"]);
+const AI_TASK_COMMANDS = {
+	"summary-one": { task: "summary", instruction: "用一句话概括这篇笔记的核心内容，不超过 40 字。" },
+	"summary-points": { task: "summary", instruction: "提炼 3 到 5 条要点，使用无序列表。" },
+	"summary-detail": { task: "summary", instruction: "分段详细总结笔记内容，保留关键细节。" },
+	outline: { task: "outline" },
+	todos: { task: "todos" },
+	keypoints: { task: "keypoints" },
+	title: { task: "title" },
+	proofread: { task: "proofread" },
+	punctuation: { task: "punctuation" },
+	polish: { task: "polish" },
+	rewrite: { task: "rewrite" },
+	expand: { task: "expand" },
+	condense: { task: "condense" },
+	translate: { task: "translate" },
+	continue: { task: "continue" },
+};
+function aiEnabledProviders() {
+	return aiProviders.value.filter((provider) => provider.enabled !== false);
+}
+async function loadAiConfig(force = false) {
+	if (aiConfigLoading.value) return;
+	if (!force && aiProviders.value.length && aiSkills.value.length) return;
+	aiConfigLoading.value = true;
+	try {
+		const [providerResult, skillResult] = await Promise.all([fetchAiProviders(), fetchAiSkills()]);
+		aiProviders.value = providerResult.providers || [];
+		const config = providerResult.settings || {};
+		aiSettingsData.value = {
+			defaultProviderId: config.defaultProviderId || "",
+			defaultModel: config.defaultModel || "",
+			taskModels: { writing: "", agent: "", canvas: "", ...(config.taskModels || {}) },
+			contextBudget: Number(config.contextBudget) || 24000,
+			attachCanvasImages: config.attachCanvasImages === true,
+		};
+		aiSkills.value = skillResult.skills || [];
+	} catch (error) {
+		if (error.status === 401) throw error;
+		ElMessage.error(error.message || "AI 配置加载失败");
+	} finally {
+		aiConfigLoading.value = false;
+	}
+}
+function resolveAiProvider(providerId = "") {
+	const list = aiEnabledProviders();
+	return list.find((provider) => provider.id === providerId) || list.find((provider) => provider.id === aiSettingsData.value.defaultProviderId) || list[0] || null;
+}
+function resolveAiWritingModel(provider) {
+	if (!provider) return "";
+	const config = aiSettingsData.value;
+	const preferred = provider.id === config.defaultProviderId ? config.taskModels?.writing || config.defaultModel : "";
+	return preferred || provider.models?.[0] || "";
+}
+async function openAiPanel() {
+	if (!selected.value) return ElMessage.info("请先打开一篇笔记");
+	aiSelectionText.value = editorRef.value?.getSelectionText?.() || "";
+	aiPanel.value = true;
+	await loadAiConfig();
+}
+async function openAiAction(task = "", instruction = "", selectionOverride = "") {
+	if (!selected.value) return ElMessage.info("请先打开一篇笔记");
+	const needsSelection = AI_SELECTION_TASKS.has(task) || !task;
+	const currentSelection = selectionOverride || editorRef.value?.getSelectionText?.() || aiSelectionText.value || "";
+	if (needsSelection && !currentSelection.trim()) return ElMessage.info("请先选中需要处理的文字");
+	await loadAiConfig();
+	const provider = resolveAiProvider();
+	if (!provider) {
+		ElMessage.warning("请先在 AI 设置中添加并启用服务商");
+		openAiSettings();
+		return;
+	}
+	aiSelectionText.value = currentSelection;
+	aiAction.value = {
+		open: true,
+		task,
+		instruction,
+		selection: needsSelection ? currentSelection : "",
+		providerId: provider.id,
+		model: resolveAiWritingModel(provider),
+	};
+}
+function openAiActionFromSelection(payload) {
+	const text = String(payload?.text || "").trim();
+	if (!text) return ElMessage.info("请先选中需要处理的文字");
+	aiSelectionText.value = text;
+	void openAiAction("", "", text);
+}
+function handleAiTaskCommand(command) {
+	const config = AI_TASK_COMMANDS[command];
+	if (!config) return;
+	void openAiAction(config.task, config.instruction || "");
+}
+function openAiSettingsFromPanel() {
+	aiPanel.value = false;
+	openAiSettings();
+}
+function openKnowledgeFromSidebar() {
+	navOpen.value = false;
+	knowledgeDialog.value = true;
+}
+function openAiSettingsFromAction() {
+	aiAction.value = { ...aiAction.value, open: false };
+	openAiSettings();
+}
+async function prepareAiSend() {
+	try {
+		await flush();
+	} catch (error) {
+		ElMessage.error(error.message || "保存当前笔记失败");
+	}
+	const selection = editorRef.value?.getSelectionText?.() || "";
+	aiSelectionText.value = selection;
+	return { selection };
+}
+async function insertAiMarkdown(markdown) {
+	const text = String(markdown || "");
+	if (!text.trim()) return ElMessage.warning("没有可插入的内容");
+	await act(async () => {
+		await insertMarkdown(text);
+		ElMessage.success("已插入到笔记");
+	});
+}
+async function replaceAiSelection(markdown) {
+	const text = String(markdown || "");
+	if (!text.trim()) return ElMessage.warning("没有可替换的内容");
+	await act(async () => {
+		if (!selected.value) throw Error("请先打开一篇笔记");
+		if (mode.value === "preview") {
+			mode.value = "edit";
+			await nextTick();
+			await new Promise((resolve) => setTimeout(resolve, 120));
+		}
+		if (!editorRef.value?.replaceSelection) throw Error("编辑器尚未准备好，请稍后重试");
+		editorRef.value.replaceSelection(text);
+		ElMessage.success("已替换选区");
+	});
+}
+async function applyAiActionResult(payload = {}) {
+	const applyMode = payload.mode || "";
+	const text = String(payload.markdown || "");
+	if (!text.trim()) return ElMessage.warning("没有可应用的内容");
+	await act(async () => {
+		if (applyMode === "copy") {
+			try {
+				await navigator.clipboard.writeText(text);
+			} catch {
+				throw Error("复制失败，请检查浏览器剪贴板权限");
+			}
+			ElMessage.success("已复制到剪贴板");
+			return;
+		}
+		if (!selected.value) throw Error("请先打开一篇笔记");
+		if (applyMode === "replace") {
+			if (mode.value === "preview") {
+				mode.value = "edit";
+				await nextTick();
+				await new Promise((resolve) => setTimeout(resolve, 120));
+			}
+			if (!editorRef.value?.replaceSelection) throw Error("编辑器尚未准备好，请稍后重试");
+			editorRef.value.replaceSelection(text);
+			ElMessage.success("已替换选区");
+			return;
+		}
+		await insertMarkdown(text);
+		ElMessage.success("已插入到光标处");
+	});
+	aiAction.value = { ...aiAction.value, open: false };
+}
+async function createNoteFromProposal(payload = {}) {
+	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
+	const displayTitle = String(payload.title || "").trim();
+	const contentText = typeof payload.content === "string" ? payload.content : "";
+	await act(async () => {
+		await flush();
+		const requested = String(payload.folder || "").trim().replace(/^\/+|\/+$/g, "");
+		const parent = requested && folders.value.some((item) => item.path === requested) ? requested : selected.value ? parentPath(selected.value.path) : folder.value || "";
+		const safeTitle =
+			(displayTitle || "未命名笔记")
+				.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
+				.replace(/\s+/g, " ")
+				.replace(/^\.+|\.+$/g, "")
+				.trim()
+				.slice(0, 80) || "未命名笔记";
+		const dir = parent ? parent + "/" : "";
+		let path = `${dir}${safeTitle}.md`,
+			index = 1;
+		while (state.value.entries.some((entry) => entry.path === path)) path = `${dir}${safeTitle} ${++index}.md`;
+		const noteTitle = path.split("/").at(-1).replace(/\.md$/i, "");
+		const created = await guardedApi("/note", "PUT", { path, content: contentText, title: noteTitle, modified: null });
+		await load();
+		const finalPath = created?.path || path;
+		const entry = state.value.entries.find((item) => item.type === "note" && (item.path === finalPath || item.path.toLowerCase() === finalPath.toLowerCase()));
+		if (!entry) throw Error("笔记已创建，但列表尚未刷新，请手动刷新");
+		selected.value = null;
+		mode.value = "edit";
+		await openNote(entry);
+		section.value = "all";
+		folder.value = parent;
+		ElMessage.success("已创建笔记");
+	});
+}
+async function updateNoteFromProposal(payload = {}) {
+	const contentText = typeof payload.content === "string" ? payload.content : "";
+	if (!contentText.trim()) return ElMessage.warning("提案内容为空");
+	await act(async () => {
+		const targetPath = payload.path || state.value.entries.find((entry) => entry.id === payload.noteId)?.path || "";
+		if (!targetPath) throw Error("找不到要更新的笔记");
+		if (selected.value?.path === targetPath) {
+			content.value = contentText;
+			markDirty();
+			await nextTick();
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			await flush();
+		} else {
+			const target = await guardedApi("/note?path=" + encodeURIComponent(targetPath));
+			await guardedApi("/note", "PUT", { path: targetPath, content: contentText, title: target.title, modified: target.modified });
+			await load();
+			if (selected.value?.path === targetPath) await openNote({ path: targetPath });
+		}
+		ElMessage.success("已更新笔记");
+	});
+}
+async function createCanvasFromProposal(payload = {}) {
+	let built;
+	try {
+		built = buildCanvasFromProposal(payload);
+	} catch (error) {
+		ElMessage.error(error.message || "画布生成失败");
+		return;
+	}
+	if (!built?.markdown) {
+		ElMessage.error("画布生成失败");
+		return;
+	}
+	await act(async () => {
+		await insertMarkdown(built.markdown);
+		ElMessage.success("已插入画布");
+	});
+}
+async function createReferenceFromProposal(payload = {}) {
+	let markdown = typeof payload.markdown === "string" ? payload.markdown.trim() : "";
+	if (!markdown) {
+		const href = createReferenceHref({ noteId: payload.toNoteId, anchor: payload.anchor && typeof payload.anchor === "object" ? payload.anchor : null });
+		if (!href) {
+			ElMessage.error("无法生成引用链接");
+			return;
+		}
+		const target = state.value.entries.find((entry) => entry.id === payload.toNoteId) || null;
+		const label = String(payload.label || (target ? `《${target.title || noteName(target.path)}》` : "笔记引用")).replace(/[[\]]/g, "").trim() || "笔记引用";
+		markdown = `[${label}](${href})`;
+	}
+	await act(async () => {
+		await insertMarkdown(markdown);
+		ElMessage.success("已插入引用");
+	});
+}
+async function openAiReferencedNote(note) {
+	const path = typeof note === "string" ? note : note?.path;
+	if (!path) return;
+	await act(() => openNote({ path }));
+}
+watch(
+	() => selected.value?.path,
+	() => {
+		aiSelectionText.value = "";
+		if (aiAction.value.open) aiAction.value = { ...aiAction.value, open: false };
+	},
+);
+watch(aiSettings, (open) => {
+	if (!open) void loadAiConfig(true);
+});
 async function backToList() {
 	navigationVersion++;
 	loadingNavigation.value = 0;
@@ -1567,6 +1890,74 @@ async function createUntitledNote(parent = "") {
 		ElMessage.success("已创建未命名笔记");
 	});
 }
+function pickMarkdownFiles() {
+	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
+	if (importBusy.value) return;
+	error.value = "";
+	navOpen.value = false;
+	markdownInput.value?.click();
+}
+function markdownImportPath(parent, base, reserved) {
+	const dir = parent ? parent + "/" : "";
+	let path = dir + base + ".md",
+		index = 2;
+	while (reserved.has(path)) path = dir + base + " " + index++ + ".md";
+	return path;
+}
+async function importMarkdownFiles(event) {
+	const files = Array.from(event.target.files || []);
+	event.target.value = "";
+	if (!files.length || importBusy.value) return;
+	const markdownFiles = files.filter((file) => /\.(md|markdown)$/i.test(file.name));
+	if (markdownFiles.length !== files.length) ElMessage.warning("仅支持导入 .md 或 .markdown 文件");
+	if (!markdownFiles.length) return;
+	const parent = folder.value || "";
+	const imported = [],
+		failed = [];
+	importBusy.value = true;
+	try {
+		await act(async () => {
+			await flush();
+			const reserved = new Set(state.value.entries.map((entry) => entry.path));
+			for (const file of markdownFiles) {
+				try {
+					if (file.size > 10 * 1024 * 1024) throw Error("文件超过 10MB");
+					const base =
+						file.name
+							.replace(/\.(md|markdown)$/i, "")
+							.replace(/[\\/:*?"<>|\x00-\x1f]/g, "-")
+							.replace(/^\.+/, "")
+							.trim()
+							.slice(0, 120) || "导入笔记";
+					const path = markdownImportPath(parent, base, reserved);
+					const content = (await file.text()).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+					await guardedApi("/note", "PUT", { path, content, modified: null });
+					reserved.add(path);
+					imported.push(path);
+				} catch (caught) {
+					failed.push(`${file.name}：${caught.message || "导入失败"}`);
+				}
+			}
+			if (!imported.length) throw Error(failed[0] || "没有可导入的 Markdown 文件");
+			await load();
+			const first = state.value.entries.find((entry) => entry.path === imported[0]);
+			if (first) {
+				selected.value = null;
+				mode.value = "edit";
+				await openNote(first);
+				section.value = "all";
+				folder.value = parent;
+			}
+		});
+		if (imported.length) ElMessage.success(`已导入 ${imported.length} 篇 Markdown 笔记`);
+		if (failed.length) {
+			const summary = failed.slice(0, 3).join("；");
+			ElMessage.warning(`${failed.length} 个文件未导入：${summary}${failed.length > 3 ? "…" : ""}`);
+		}
+	} finally {
+		importBusy.value = false;
+	}
+}
 function newItem(kind = "note", parent = folder.value) {
 	if (uploading.value) return ElMessage.warning("请等待附件上传完成");
 	error.value = "";
@@ -1734,6 +2125,130 @@ async function insertMarkdown(text) {
 	if (editorRef.value) editorRef.value.insertMarkdown(text);
 	else updateContent(content.value + text);
 	await nextTick();
+}
+function openReferencePicker() {
+	if (!selected.value) return ElMessage.info("请先打开一篇笔记");
+	referencePicker.value = true;
+}
+async function handleReferenceSelect(payload) {
+	if (!payload?.markdown) return;
+	pendingReferenceSelection.value = payload;
+	referencePicker.value = false;
+	try {
+		await act(async () => {
+			await flush();
+			if (mode.value === "preview") {
+				mode.value = "edit";
+				await nextTick();
+				await new Promise((resolve) => setTimeout(resolve, 120));
+			}
+			await nextTick();
+			if (editorRef.value?.insertReference) editorRef.value.insertReference(payload.markdown);
+			else if (editorRef.value?.insertMarkdown) editorRef.value.insertMarkdown(payload.markdown);
+			else {
+				await navigator.clipboard.writeText(payload.markdown);
+				ElMessage.info("引用链接已复制，请粘贴到正文");
+			}
+		});
+	} finally {
+		pendingReferenceSelection.value = null;
+	}
+}
+function referenceTargetTitle() {
+	return (title.value || "").trim() || noteName(selected.value?.path || "") || "笔记";
+}
+async function handleCopyReference(payload) {
+	if (!selected.value) return;
+	const text = String(payload?.text || "").trim();
+	if (!text) {
+		ElMessage.info("请先选中需要引用的文字");
+		return;
+	}
+	const info = payload?.anchor || {};
+	const anchor =
+		info.anchor && info.anchor.v
+			? info.anchor
+			: {
+					v: 1,
+					h: Array.isArray(info.headingPath) ? info.headingPath : [],
+					q: text.slice(0, 80),
+					i: Number.isInteger(info.index) ? info.index : 0,
+				};
+	const markdown = buildReferenceMarkdown({
+		targetTitle: referenceTargetTitle(),
+		target: selected.value,
+		block: { anchor, quote: text, headingPath: anchor.h, index: anchor.i },
+	});
+	if (!markdown) {
+		ElMessage.error("无法生成引用链接");
+		return;
+	}
+	try {
+		await navigator.clipboard.writeText(markdown);
+		ElMessage.success("引用链接已复制");
+	} catch {
+		ElMessage.error("复制失败，请检查浏览器剪贴板权限");
+	}
+}
+async function openReference(payload) {
+	if (!payload?.noteId || referenceFlash.value) return;
+	referenceFlash.value = "locating";
+	try {
+		let targetPath = "";
+		let targetTitle = "";
+		const entry =
+			state.value.entries.find((item) => item.type === "note" && item.id === payload.noteId) ||
+			(selected.value?.id === payload.noteId ? selected.value : null);
+		if (entry?.path) {
+			targetPath = entry.path;
+			targetTitle = entry.title || noteName(entry.path);
+		}
+		if (!targetPath) {
+			const checked = await api("/references/check", "POST", { items: [{ toId: payload.noteId }] });
+			const target = checked.items?.[0];
+			if (!target?.exists) {
+				const replaced = target?.replacedBy;
+				if (!replaced?.path) {
+					ElMessage.warning("引用目标不可用");
+					return;
+				}
+				try {
+					await ElMessageBox.confirm(`原引用目标已不可用，是否打开替代笔记「${replaced.title || noteName(replaced.path)}」？`, "引用目标已变更", {
+						confirmButtonText: "打开替代笔记",
+						cancelButtonText: "取消",
+					});
+				} catch {
+					return;
+				}
+				targetPath = replaced.path;
+				targetTitle = replaced.title || noteName(replaced.path);
+			} else if (target.locked || !target.path) {
+				ElMessage.warning("引用目标已加锁，请先解锁");
+				return;
+			} else {
+				targetPath = target.path;
+				targetTitle = target.title || noteName(target.path);
+			}
+		}
+		if (!targetPath) {
+			ElMessage.warning("引用目标不可用");
+			return;
+		}
+		if (selected.value?.path !== targetPath) {
+			const noteEntry = state.value.entries.find((item) => item.path === targetPath) || { path: targetPath, title: targetTitle };
+			await openNote(noteEntry);
+		}
+		await nextTick();
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		const result = mode.value === "edit" ? editorRef.value?.jumpToAnchor?.(payload.anchor) : previewRef.value?.jumpToAnchor?.(payload.anchor);
+		if (!result?.found) ElMessage.info("引用位置可能已更新，请手动查找");
+		else if (result.exact === false) ElMessage.info("已定位到相近位置，引用内容可能已更新");
+	} catch (e) {
+		if (e === "cancel" || e === "close") return;
+		ElMessage.error(e?.message || "打开引用失败");
+	} finally {
+		referenceFlash.value = "";
+	}
 }
 function pickAttachmentFiles() {
 	const input = document.createElement("input");
@@ -2183,6 +2698,52 @@ function keydown(e) {
 		act(flush);
 	}
 }
+/* ------------------------------ 长期记忆空闲整理 ----------------------------- */
+
+const MEMORY_IDLE_DELAY = 3 * 60 * 1000;
+const MEMORY_CONSOLIDATE_INTERVAL = 30 * 60 * 1000;
+let memoryIdleTimer = 0;
+let memoryConsolidating = false;
+let memoryConsolidatedAt = 0;
+
+async function runMemoryConsolidation() {
+	if (memoryConsolidating || document.visibilityState !== "visible") return;
+	if (Date.now() - memoryConsolidatedAt < MEMORY_CONSOLIDATE_INTERVAL) return;
+	memoryConsolidating = true;
+	memoryConsolidatedAt = Date.now();
+	try {
+		const result = await fetchAiSettings();
+		if (result?.settings?.memoryEnabled === false) return;
+		await consolidateAiMemories();
+	} catch {
+		/* 空闲整理失败保持静默，不影响聊天。 */
+	} finally {
+		memoryConsolidating = false;
+	}
+}
+
+function scheduleMemoryConsolidation() {
+	if (memoryIdleTimer) clearTimeout(memoryIdleTimer);
+	memoryIdleTimer = 0;
+	if (document.visibilityState !== "visible") return;
+	memoryIdleTimer = window.setTimeout(() => {
+		memoryIdleTimer = 0;
+		void runMemoryConsolidation();
+	}, MEMORY_IDLE_DELAY);
+}
+
+function onMemoryActivity() {
+	scheduleMemoryConsolidation();
+}
+
+function onMemoryVisibilityChange() {
+	if (document.visibilityState === "visible") scheduleMemoryConsolidation();
+	else if (memoryIdleTimer) {
+		clearTimeout(memoryIdleTimer);
+		memoryIdleTimer = 0;
+	}
+}
+
 onMounted(async () => {
 	deviceChange();
 	deviceQuery.addEventListener("change", deviceChange);
@@ -2193,6 +2754,11 @@ onMounted(async () => {
 	window.addEventListener("beforeunload", beforeUnload);
 	window.addEventListener("keydown", keydown);
 	document.addEventListener("fullscreenchange", syncFullscreen);
+	window.addEventListener("pointerdown", onMemoryActivity, { passive: true });
+	window.addEventListener("keydown", onMemoryActivity);
+	window.addEventListener("scroll", onMemoryActivity, { passive: true, capture: true });
+	document.addEventListener("visibilitychange", onMemoryVisibilityChange);
+	scheduleMemoryConsolidation();
 	try {
 		initialized.value = (await api("/status")).initialized;
 		if (initialized.value) {
@@ -2221,6 +2787,11 @@ onBeforeUnmount(() => {
 	window.removeEventListener("beforeunload", beforeUnload);
 	window.removeEventListener("keydown", keydown);
 	document.removeEventListener("fullscreenchange", syncFullscreen);
+	if (memoryIdleTimer) clearTimeout(memoryIdleTimer);
+	window.removeEventListener("pointerdown", onMemoryActivity);
+	window.removeEventListener("keydown", onMemoryActivity);
+	window.removeEventListener("scroll", onMemoryActivity, true);
+	document.removeEventListener("visibilitychange", onMemoryVisibilityChange);
 });
 </script>
 
@@ -2290,6 +2861,7 @@ onBeforeUnmount(() => {
 			<el-button text :icon="mobilePane === 'editor' ? ArrowLeft : Menu" @click="mobilePane === 'editor' ? backToList() : (navOpen = true)" :aria-label="mobilePane === 'editor' ? '返回笔记列表' : '打开导航'" />
 			<strong>{{ mobilePane === "editor" && lockView ? (lockView.type === "folder" ? lockView.path.split("/").at(-1) : noteName(lockView.path)) : mobilePane === "editor" && selected ? noteName(selected.path) : sectionTitle }}</strong>
 			<template v-if="mobilePane === 'editor' && selected && !lockView">
+				<el-button text :icon="ChatDotRound" aria-label="AI 助手" @click="openAiPanel" />
 				<el-button text :icon="mode === 'edit' ? View : EditPen" :aria-label="mode === 'edit' ? '预览' : '编辑'" @click="togglePreview" />
 				<el-dropdown trigger="click" @command="(cmd) => resourceCommand(cmd, selected.path)">
 					<el-button text :icon="MoreFilled" aria-label="笔记操作" />
@@ -2318,7 +2890,11 @@ onBeforeUnmount(() => {
 					<span>NoteSpace</span>
 				</div>
 			</div>
-			<el-button type="primary" :icon="Plus" class="new-note-button" @click="newItem('note')">新建笔记</el-button>
+			<div class="note-create-row">
+				<el-button type="primary" :icon="Plus" class="new-note-button" @click="newItem('note')">新建笔记</el-button>
+				<el-button class="import-note-button" :icon="UploadFilled" :loading="importBusy" :disabled="uploading" aria-label="导入 Markdown" @click="pickMarkdownFiles">导入</el-button>
+			</div>
+			<input ref="markdownInput" class="markdown-import-input" type="file" accept=".md,.markdown,text/markdown" multiple @change="importMarkdownFiles" />
 			<div class="sidebar-library">
 				<div class="folder-tools">
 					<el-input v-model="folderQuery" class="folder-search" size="small" :prefix-icon="Search" clearable placeholder="搜索文件夹与笔记" aria-label="搜索文件夹与笔记" @keydown.esc="clearFolderSearch" />
@@ -2368,6 +2944,7 @@ onBeforeUnmount(() => {
 			</div>
 			<div class="sidebar-footer">
 				<div class="storage-status"><i></i> NAS 本地存储 <el-tag size="small" type="success" effect="plain">私有</el-tag></div>
+				<el-button class="sidebar-utility-nav" text :icon="Collection" @click="openKnowledgeFromSidebar()">知识库与令牌</el-button>
 				<el-button class="sidebar-utility-nav" :class="{ 'is-active': section === 'favorites' && !folder }" text :icon="Star" :aria-current="section === 'favorites' && !folder ? 'page' : undefined" @click="act(() => choose('favorites'))">我的收藏 <span class="nav-count">{{ state.favorites.length }}</span></el-button>
 				<el-button class="sidebar-utility-nav" :class="{ 'is-active': section === 'trash' }" text :icon="Delete" :aria-current="section === 'trash' ? 'page' : undefined" @click="act(() => choose('trash'))">回收站 <span class="nav-count">{{ state.trash.length }}</span></el-button>
 				<el-button text :icon="Setting" @click=" settings = true; navOpen = false; ">设置与备份</el-button>
@@ -2558,6 +3135,31 @@ onBeforeUnmount(() => {
 							<el-button text :icon="Operation" aria-label="目录" :aria-pressed="outlineOpen" @click="outlineOpen = !outlineOpen" />
 						</el-tooltip>
 						<el-button text :icon="mode === 'edit' ? View : EditPen" :aria-label="mode === 'edit' ? '预览' : '编辑'" @click="togglePreview"><span class="editor-action-label">{{ mode === "edit" ? "预览" : "编辑" }}</span></el-button>
+						<el-dropdown v-if="!isMobile" trigger="click" @command="handleAiTaskCommand">
+							<el-button text :icon="MagicStick"><span class="editor-action-label">AI 处理</span></el-button>
+							<template #dropdown>
+								<el-dropdown-menu>
+									<el-dropdown-item command="summary-one">一句话摘要</el-dropdown-item>
+									<el-dropdown-item command="summary-points">要点摘要</el-dropdown-item>
+									<el-dropdown-item command="summary-detail">详细摘要</el-dropdown-item>
+									<el-dropdown-item command="outline" divided>生成大纲</el-dropdown-item>
+									<el-dropdown-item command="todos">提取待办</el-dropdown-item>
+									<el-dropdown-item command="keypoints">关键点</el-dropdown-item>
+									<el-dropdown-item command="title">标题建议</el-dropdown-item>
+									<el-dropdown-item command="proofread" divided>纠错</el-dropdown-item>
+									<el-dropdown-item command="punctuation">标点</el-dropdown-item>
+									<el-dropdown-item command="polish">润色</el-dropdown-item>
+									<el-dropdown-item command="rewrite">改写</el-dropdown-item>
+									<el-dropdown-item command="expand">扩写</el-dropdown-item>
+									<el-dropdown-item command="condense">精简</el-dropdown-item>
+									<el-dropdown-item command="translate">翻译</el-dropdown-item>
+									<el-dropdown-item command="continue">续写</el-dropdown-item>
+								</el-dropdown-menu>
+							</template>
+						</el-dropdown>
+						<el-tooltip v-if="!isMobile" content="AI 助手">
+							<el-button text :icon="ChatDotRound" aria-label="AI 助手" @click="openAiPanel" />
+						</el-tooltip>
 						<el-button v-if="!isMobile" :icon="Share" :disabled="selected.protected" :title="selected.protected ? '加锁内容不能分享' : '分享笔记'" @click="openShare"><span class="editor-action-label">分享</span></el-button>
 						<el-dropdown trigger="click" @command="(cmd) => resourceCommand(cmd, selected.path)">
 							<el-button text :icon="MoreFilled" aria-label="笔记操作" />
@@ -2570,7 +3172,7 @@ onBeforeUnmount(() => {
 					</div>
 				</header>
 				<div class="markdown-area">
-					<MarkdownEditor v-if="mode === 'edit'" :key="editorSession" ref="editorRef" :model-value="content" :title="title" :meta-updated="docUpdatedAt" :word-count="noteChars" :save-status="saveStatus" :upload-image="uploadEditorImage" :upload-file="uploadEditorFile" placeholder="正文从这里开始，输入 / 可插入标题、表格、代码块等内容" @update:model-value="updateContent" @update:title="updateTitle" @title-commit="act(flush)" @title-enter="enterBody" @request-attachment="attachmentDialog = true" />
+					<MarkdownEditor v-if="mode === 'edit'" :key="editorSession" ref="editorRef" :model-value="content" :title="title" :meta-updated="docUpdatedAt" :word-count="noteChars" :save-status="saveStatus" :upload-image="uploadEditorImage" :upload-file="uploadEditorFile" placeholder="正文从这里开始，输入 / 可插入标题、表格、代码块等内容" @update:model-value="updateContent" @update:title="updateTitle" @title-commit="act(flush)" @title-enter="enterBody" @request-attachment="attachmentDialog = true" @copy-reference="handleCopyReference" @open-reference="openReference" @ai-action="openAiActionFromSelection" />
 					<div v-else class="preview-doc">
 						<h1 class="editor-title-display">{{ title.trim() || "无标题" }}</h1>
 						<div class="editor-title-meta">
@@ -2579,7 +3181,7 @@ onBeforeUnmount(() => {
 							<span v-if="todoStats.total">待办 {{ todoStats.checked }} / {{ todoStats.total }}</span>
 							<span v-if="saveStatus">{{ saveStatus }}</span>
 						</div>
-						<MarkdownPreview :theme="editorTheme" editor-id="doc-preview" :model-value="content" />
+						<MarkdownPreview ref="previewRef" :theme="editorTheme" editor-id="doc-preview" :model-value="content" @open-reference="openReference" />
 					</div>
 					<EditorOutline v-if="!isMobile && outlineOpen && selected && !lockView" :content="content" :mode="mode" />
 				</div>
@@ -2629,6 +3231,7 @@ onBeforeUnmount(() => {
 			</section>
 		</main>
 	</div>
+	<NoteReferencePicker v-model="referencePicker" :notes="referenceNotes" title="插入笔记引用" :current-path="selected?.path || ''" @select="handleReferenceSelect" />
 	<ContextMenu v-if="contextMenu" :key="contextMenu.id" :x="contextMenu.x" :y="contextMenu.y" :items="contextItems" @select="contextCommand" @close="contextMenu = null" />
 	<el-dialog v-model="itemDialog" :title="itemForm.mode === 'rename' ? '重命名' : itemForm.mode === 'move' ? '移动到' : itemForm.mode === 'batch-move' ? '批量移动笔记' : itemForm.kind === 'note' ? '新建笔记' : '新建文件夹'" width="460px" :close-on-click-modal="!itemBusy">
 		<el-form @keydown="submitFormOnEnter" id="note-item-form" label-position="top" :disabled="itemBusy" @submit.prevent="submitItem">
@@ -2663,21 +3266,9 @@ onBeforeUnmount(() => {
 	</el-dialog>
 	<el-dialog v-model="exportDialog" title="导出为" width="420px" :close-on-click-modal="!exportBusy" :close-on-press-escape="!exportBusy" :show-close="!exportBusy">
 		<div class="export-options">
-			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('markdown')">
-				<el-icon class="export-option-icon"><Document /></el-icon>
-				<span class="export-option-text"><strong>Markdown</strong><span>保留原始 Markdown 文本，便于继续编辑</span></span>
-				<el-icon v-if="exportBusy && exportTarget === 'markdown'" class="is-loading export-option-spinner"><Loading /></el-icon>
-			</button>
-			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('pdf')">
-				<el-icon class="export-option-icon"><Printer /></el-icon>
-				<span class="export-option-text"><strong>PDF</strong><span>保留排版样式，适合打印与分享</span></span>
-				<el-icon v-if="exportBusy && exportTarget === 'pdf'" class="is-loading export-option-spinner"><Loading /></el-icon>
-			</button>
-			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('word')">
-				<el-icon class="export-option-icon"><DocumentCopy /></el-icon>
-				<span class="export-option-text"><strong>Word</strong><span>生成可继续编辑的 .docx 文档</span></span>
-				<el-icon v-if="exportBusy && exportTarget === 'word'" class="is-loading export-option-spinner"><Loading /></el-icon>
-			</button>
+			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('markdown')"><el-icon class="export-option-icon"><Document /></el-icon> <span class="export-option-text"><strong>Markdown</strong> <span>保留原始 Markdown 文本，便于继续编辑</span></span> <el-icon v-if="exportBusy && exportTarget === 'markdown'" class="is-loading export-option-spinner"><Loading /></el-icon></button>
+			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('pdf')"><el-icon class="export-option-icon"><Printer /></el-icon> <span class="export-option-text"><strong>PDF</strong> <span>保留排版样式，适合打印与分享</span></span> <el-icon v-if="exportBusy && exportTarget === 'pdf'" class="is-loading export-option-spinner"><Loading /></el-icon></button>
+			<button type="button" class="export-option" :disabled="exportBusy" @click="runExport('word')"><el-icon class="export-option-icon"><DocumentCopy /></el-icon> <span class="export-option-text"><strong>Word</strong> <span>生成可继续编辑的 .docx 文档</span></span> <el-icon v-if="exportBusy && exportTarget === 'word'" class="is-loading export-option-spinner"><Loading /></el-icon></button>
 		</div>
 	</el-dialog>
 	<el-dialog v-model="attachmentDialog" title="笔记附件" width="640px" :close-on-click-modal="!uploading">
@@ -2777,6 +3368,14 @@ onBeforeUnmount(() => {
 		<p class="lock-description">{{ state.user?.accessPasswordConfigured ? "已设置，所有加锁笔记和文件夹共用。" : "尚未设置，首次加锁时设置一次即可。" }}</p>
 		<el-button @click="configureReadingPassword(false)">{{ state.user?.accessPasswordConfigured ? "修改阅读密码" : "设置阅读密码" }}</el-button>
 		<el-button v-if="state.user?.accessPasswordConfigured" link type="primary" @click="configureReadingPassword(true)">忘记阅读密码</el-button>
+		<el-divider content-position="left">AI 与集成</el-divider>
+		<div class="backup-box ai-settings-entry">
+			<div>
+				<strong>AI 服务、技能、MCP 与知识库</strong>
+				<p>管理 AI 服务商、技能、外部 MCP 服务，以及知识库和访问令牌。</p>
+			</div>
+			<el-button type="primary" @click="openAiSettings">管理 AI 服务、技能、MCP 与知识库</el-button>
+		</div>
 	</el-dialog>
 	<ShareManagement v-if="ready" v-model="shareManagementOpen" @changed="act(load)" />
 	<el-dialog align-center v-model="passwordDialog" title="修改登录密码" width="440px" :close-on-click-modal="false" :close-on-press-escape="!passwordBusy" :show-close="!passwordBusy" @closed="passwordForm = { current: '', next: '', confirm: '' }; passwordError = ''">
@@ -2834,13 +3433,16 @@ onBeforeUnmount(() => {
 		</template>
 	</el-dialog>
 	<TypographySettings v-model="typographyDialog" :note-path="selected?.path || ''" @applied="typographyRevision++" />
+	<AiSettingsDialog v-model="aiSettings" :notes="state.entries.filter((entry) => entry.type === 'note')" @open-note="openNoteFromAiSettings" />
+	<KnowledgeBaseDialog v-model="knowledgeDialog" :notes="state.entries.filter((entry) => entry.type === 'note')" @open-note="openNoteFromAiSettings" />
+	<el-drawer v-model="aiPanel" :size="isMobile ? '100%' : '420px'" :with-header="false" append-to-body class="ai-assistant-drawer">
+		<AiAssistantPanel :note-path="selected?.path || ''" :note-title="title.trim() || noteName(selected?.path || '')" :note-content="content" :selection="aiSelectionText" :notes="referenceNotes" :providers="aiProviders" :settings="aiSettingsData" :skills="aiSkills" :before-send="prepareAiSend" @close="aiPanel = false" @insert-markdown="insertAiMarkdown" @replace-selection="replaceAiSelection" @create-note="createNoteFromProposal" @update-note="updateNoteFromProposal" @create-canvas="createCanvasFromProposal" @create-reference="createReferenceFromProposal" @open-note="openAiReferencedNote" @open-settings="openAiSettingsFromPanel" @refresh-notes="act(load)" />
+	</el-drawer>
+	<AiActionPopover v-model="aiAction.open" :task="aiAction.task" :instruction="aiAction.instruction" :selection="aiAction.selection" :note-path="selected?.path || ''" :note-title="title.trim() || noteName(selected?.path || '')" :provider-id="aiAction.providerId" :model="aiAction.model" @apply="applyAiActionResult" @open-settings="openAiSettingsFromAction" />
 	<el-dialog v-model="historyDialog" fullscreen :show-close="false" class="history-fullscreen">
 		<template #header>
 			<div class="history-header">
-				<el-button text class="history-back" @click="historyDialog = false">
-					<el-icon><ArrowLeft /></el-icon>
-					历史记录
-				</el-button>
+				<el-button text class="history-back" @click="historyDialog = false"><el-icon><ArrowLeft /></el-icon> 历史记录</el-button>
 				<div class="history-header-actions">
 					<el-button :disabled="historyBusy" @click="act(snapshotVersion)">保存为版本</el-button>
 					<el-button type="primary" :disabled="!historyPreview || historyBusy" @click="act(restoreVersion)">恢复此记录</el-button>

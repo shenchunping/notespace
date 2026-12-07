@@ -79,11 +79,9 @@ onBeforeUnmount(() => {
 	<Teleport to="body">
 		<div ref="menu" class="ns-canvas-context-menu" :style="position" role="menu" aria-label="画布操作" @contextmenu.prevent @keydown="onKeydown">
 			<template v-for="item in items" :key="item.id">
-				<div v-if="item.divided" class="ns-canvas-context-divider" role="separator"></div>
-				<button type="button" class="ns-canvas-context-item" :class="{ danger: item.danger }" :disabled="item.disabled" role="menuitem" @click="select(item)">
-					<span class="ns-canvas-context-label">{{ item.label }}</span>
-					<span v-if="item.shortcut" class="ns-canvas-context-shortcut">{{ item.shortcut }}</span>
-				</button>
+				<div v-if="item.divided" class="ns-canvas-context-divider" role="separator">
+				</div>
+				<button type="button" class="ns-canvas-context-item" :class="{ danger: item.danger }" :disabled="item.disabled" role="menuitem" @click="select(item)"><span class="ns-canvas-context-label">{{ item.label }}</span> <span v-if="item.shortcut" class="ns-canvas-context-shortcut">{{ item.shortcut }}</span></button>
 			</template>
 		</div>
 	</Teleport>

@@ -204,22 +204,21 @@ onBeforeUnmount(() => {
 		<div v-if="visible" ref="panel" class="ns-canvas-shape-library" :style="position" role="dialog" aria-label="形状库" @pointerdown.stop>
 			<div class="ns-canvas-shape-search">
 				<span class="ns-canvas-shape-search-icon" aria-hidden="true">
-					<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5" /><path d="M15.5 15.5L21 21" /></svg>
+					<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+						<circle cx="10.5" cy="10.5" r="6.5" />
+						<path d="M15.5 15.5L21 21" />
+					</svg>
 				</span>
 				<input v-model="query" class="ns-canvas-shape-search-input" type="search" placeholder="搜索形状" aria-label="搜索形状" />
 				<button v-if="query" type="button" class="ns-canvas-shape-search-clear" title="清空搜索" aria-label="清空搜索" @click="query = ''">×</button>
 			</div>
 			<div v-if="!searching && tabs.length > 1" class="ns-canvas-shape-tabs" role="tablist">
-				<button v-for="tab in tabs" :key="tab" type="button" class="ns-canvas-shape-tab" :class="{ active: tab === currentTab }" role="tab" :aria-selected="tab === currentTab" @click="activeTab = tab">
-					{{ tab }}
-				</button>
+				<button v-for="tab in tabs" :key="tab" type="button" class="ns-canvas-shape-tab" :class="{ active: tab === currentTab }" role="tab" :aria-selected="tab === currentTab" @click="activeTab = tab">{{ tab }}</button>
 			</div>
 			<div v-for="section in sections" :key="section.key" class="ns-canvas-shape-group">
 				<p v-if="section.title" class="ns-canvas-shape-group-title">{{ section.title }}</p>
 				<div class="ns-canvas-shape-grid">
-					<button v-for="item in section.items" :key="item.id" type="button" class="ns-canvas-shape-item" :title="item.label + '（可拖到画布）'" :aria-label="item.label" draggable="true" @dragstart="onDragStart($event, item)" @click="choose(item)">
-						<span class="ns-canvas-shape-preview" v-html="previewMarkup(item)"></span>
-					</button>
+					<button v-for="item in section.items" :key="item.id" type="button" class="ns-canvas-shape-item" :title="item.label + '（可拖到画布）'" :aria-label="item.label" draggable="true" @dragstart="onDragStart($event, item)" @click="choose(item)"><span class="ns-canvas-shape-preview" v-html="previewMarkup(item)"></span></button>
 				</div>
 			</div>
 			<div v-if="searching && !sections.length" class="ns-canvas-shape-empty">没有匹配的形状</div>

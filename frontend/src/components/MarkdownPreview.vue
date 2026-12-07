@@ -5,6 +5,7 @@ import { sanitizeMarkdown } from "../utils/sanitize.js";
 import { refreshDiagrams } from "../utils/diagrams.js";
 import { canvasReadingLabel, decodeBase64, refreshCanvasBlocks } from "../utils/canvas/integration.js";
 import { normalizePreviewMarkdown } from "../utils/preview-markdown.js";
+import { highlightAnchor, parseReferenceHref, resolveAnchorElement } from "../utils/note-reference.js";
 import CanvasPreview from "./canvas/CanvasPreview.vue";
 
 const props = defineProps({
@@ -12,9 +13,11 @@ const props = defineProps({
 	theme: { type: String, default: "light" },
 	editorId: { type: String, default: "markdown-preview" },
 });
+const emit = defineEmits(["open-reference"]);
 
 const normalized = computed(() => normalizePreviewMarkdown(props.modelValue));
 const isDark = computed(() => props.theme === "dark");
+const rootEl = ref(null);
 const lightbox = ref("");
 const canvasLightbox = ref(null);
 
@@ -59,6 +62,13 @@ function handlePreviewClick(event) {
 		openCanvasLightbox(canvasBlock);
 		return;
 	}
+	const referenceLink = target.closest("a[href]");
+	const reference = referenceLink && parseReferenceHref(referenceLink.getAttribute("href"));
+	if (reference) {
+		event.preventDefault();
+		emit("open-reference", reference);
+		return;
+	}
 	const image = target.closest("img");
 	if (!image || image.closest(".katex")) return;
 	if (image.closest("a")) return;
@@ -70,6 +80,18 @@ function handlePreviewClick(event) {
 function closeLightbox() {
 	lightbox.value = "";
 }
+
+function jumpToAnchor(anchor) {
+	const root = rootEl.value;
+	if (!root) return { found: false, exact: false };
+	const result = resolveAnchorElement(root, anchor);
+	if (!result) return { found: false, exact: false };
+	result.element.scrollIntoView({ block: "center" });
+	highlightAnchor(result.element);
+	return { found: true, exact: result.exact };
+}
+
+defineExpose({ jumpToAnchor });
 
 function handleWindowKeydown(event) {
 	if (event.key !== "Escape") return;
@@ -94,7 +116,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleWindowKeydown)
 </script>
 
 <template>
-	<div class="markdown-preview-host" @click="handlePreviewClick">
+	<div ref="rootEl" class="markdown-preview-host" @click="handlePreviewClick">
 		<MdPreview :theme="theme" :editor-id="editorId" :model-value="normalized" :sanitize="sanitizeMarkdown" @on-html-changed="handleHtmlChanged" code-theme="github" preview-theme="github" no-mermaid no-echarts no-img-zoom-in />
 	</div>
 	<div v-if="lightbox" class="ns-image-lightbox" @click="closeLightbox">

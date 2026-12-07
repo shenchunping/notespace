@@ -41,7 +41,43 @@ const isEmpty = computed(() => {
 });
 
 const zoomPercent = computed(() => `${Math.round(zoom.value * 100)}%`);
-const stageStyle = computed(() => ({ transform: `scale(${zoom.value})`, transformOrigin: "center center" }));
+// 直接按缩放后的尺寸撑开布局，避免 transform 缩放导致滚动区域不可达。
+const stageStyle = computed(() => ({
+	width: `${Math.max(1, Math.round((rendered.value?.width || 0) * zoom.value))}px`,
+	height: `${Math.max(1, Math.round((rendered.value?.height || 0) * zoom.value))}px`,
+}));
+
+const panning = ref(false);
+let panStart = null;
+
+function onPointerDown(event) {
+	if (event.button !== 0 || !viewport.value) return;
+	panStart = {
+		x: event.clientX,
+		y: event.clientY,
+		left: viewport.value.scrollLeft,
+		top: viewport.value.scrollTop,
+	};
+	viewport.value.setPointerCapture?.(event.pointerId);
+}
+
+function onPointerMove(event) {
+	const element = viewport.value;
+	if (!panStart || !element) return;
+	const dx = event.clientX - panStart.x;
+	const dy = event.clientY - panStart.y;
+	if (!panning.value && Math.abs(dx) + Math.abs(dy) < 3) return;
+	panning.value = true;
+	element.scrollLeft = panStart.left - dx;
+	element.scrollTop = panStart.top - dy;
+}
+
+function onPointerUp(event) {
+	if (!panStart) return;
+	panStart = null;
+	panning.value = false;
+	viewport.value?.releasePointerCapture?.(event.pointerId);
+}
 
 function clampZoom(value) {
 	if (!Number.isFinite(value)) return 1;
@@ -107,9 +143,10 @@ defineExpose({ exportSvg, getDoc, fit });
 
 <template>
 	<div class="ns-canvas-preview" :class="{ 'is-dark': dark }" :style="{ height: height + 'px' }">
-		<div ref="viewport" class="ns-canvas-preview-viewport" @wheel="onWheel">
+		<div ref="viewport" class="ns-canvas-preview-viewport" :class="{ 'is-panning': panning }" @wheel="onWheel" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
 			<div v-if="rendered" class="ns-canvas-preview-stage" :style="stageStyle">
-				<div class="ns-canvas-preview-svg" v-html="rendered.svg"></div>
+				<div class="ns-canvas-preview-svg" v-html="rendered.svg">
+				</div>
 			</div>
 		</div>
 		<p v-if="title" class="ns-canvas-preview-title">{{ title }}</p>
@@ -147,21 +184,28 @@ defineExpose({ exportSvg, getDoc, fit });
 .ns-canvas-preview-viewport {
   display: flex;
   flex: 1;
-  align-items: center;
-  justify-content: center;
+  align-items: safe center;
+  justify-content: safe center;
   overflow: auto;
   padding: 16px;
+  cursor: grab;
+  user-select: none;
+}
+.ns-canvas-preview-viewport.is-panning {
+  cursor: grabbing;
 }
 .ns-canvas-preview-stage {
   flex: none;
-  transition: transform 0.15s ease;
 }
 .ns-canvas-preview-svg {
+  width: 100%;
+  height: 100%;
   line-height: 0;
 }
 .ns-canvas-preview-svg :deep(svg) {
   display: block;
-  height: auto;
+  width: 100%;
+  height: 100%;
 }
 .ns-canvas-preview-title {
   position: absolute;

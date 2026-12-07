@@ -402,17 +402,15 @@ onBeforeUnmount(() => {
 		</div>
 		<canvas ref="laserRef" class="ns-present-laser" :class="{ 'is-active': laserOn }">
 		</canvas>
-		<button type="button" class="ns-present-zone is-prev" :disabled="slideIndex === 0" aria-label="上一页" @click="go(-1)">
-		</button>
-		<button type="button" class="ns-present-zone is-next" :disabled="slideIndex >= slides.length - 1" aria-label="下一页" @click="go(1)">
-		</button>
+		<button type="button" class="ns-present-zone is-prev" :disabled="slideIndex === 0" aria-label="上一页" @click="go(-1)"></button>
+		<button type="button" class="ns-present-zone is-next" :disabled="slideIndex >= slides.length - 1" aria-label="下一页" @click="go(1)"></button>
 		<div v-if="currentSlide?.title" class="ns-present-title">{{ currentSlide.title }}</div>
 		<div class="ns-present-toolbar">
 			<button type="button" class="ns-present-btn" :class="{ active: laserOn }" :title="laserOn ? '关闭激光笔' : '开启激光笔'" :aria-pressed="laserOn" @click="toggleLaser"><MousePointer2 :size="15" :stroke-width="1.8" /> <span>激光笔</span></button>
 			<button v-if="laserOn" type="button" class="ns-present-btn" title="清除轨迹" @click="clearLaser"><Trash2 :size="14" :stroke-width="1.8" /> <span>清除</span></button>
 			<span class="ns-present-divider"></span>
 			<span class="ns-present-timer">{{ timerText }}</span>
-			<button type="button" class="ns-present-icon-btn" :title="timerRunning ? '暂停计时' : '开始计时'" @click="toggleTimer"><Pause v-if="timerRunning" :size="14" :stroke-width="1.8" /><Play v-else :size="14" :stroke-width="1.8" /></button>
+			<button type="button" class="ns-present-icon-btn" :title="timerRunning ? '暂停计时' : '开始计时'" @click="toggleTimer"><Pause v-if="timerRunning" :size="14" :stroke-width="1.8" /> <Play v-else :size="14" :stroke-width="1.8" /></button>
 			<button type="button" class="ns-present-icon-btn" title="重置计时" @click="resetTimer"><RotateCcw :size="14" :stroke-width="1.8" /></button>
 			<span class="ns-present-divider"></span>
 			<button type="button" class="ns-present-icon-btn" title="上一页" :disabled="slideIndex === 0" @click="go(-1)"><ChevronLeft :size="16" :stroke-width="1.8" /></button>

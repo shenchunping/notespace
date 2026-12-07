@@ -13,6 +13,9 @@ import { atomic, safePath } from "./store.mjs";
 import { createAccess, validateResource, within } from "./access.mjs";
 import { Workspaces, isPublicShareRoute } from "./workspaces.mjs";
 import { acceptsOrigin } from "./request-origin.mjs";
+import { handleAiHttp } from "./ai/http.mjs";
+import { handleMcpHttp, mcpPreflight } from "./ai/mcp-server.mjs";
+import { handleKbHttp } from "./ai/kb-http.mjs";
 const dataRoot = path.resolve(process.env.NOTESPACE_DATA_DIR || "data");
 await fs.mkdir(dataRoot, { recursive: true });
 let initialization;
@@ -92,6 +95,21 @@ const clientContent = (value) => typeof value === "string" && basePath
 const storedContent = (value) => typeof value === "string" && basePath
   ? value.replaceAll(basePath + "/api/attachments/", "/api/attachments/")
   : value;
+const noteTitleOf = (key) =>
+  typeof key === "string" && key ? key.split("/").at(-1).replace(/\.md$/i, "") : "";
+// 引用目标可能落在加锁笔记中，隐藏不可读目标的路径与标题。
+const sanitizeReferenceTarget = (target, access) => {
+  if (!target) return target;
+  const result = { ...target };
+  if (result.path && !access.canRead(result.path))
+    Object.assign(result, { path: null, title: null, locked: true });
+  if (result.replacedBy) {
+    result.replacedBy = { ...result.replacedBy };
+    if (result.replacedBy.path && !access.canRead(result.replacedBy.path))
+      Object.assign(result.replacedBy, { path: null, title: null, locked: true });
+  }
+  return result;
+};
 async function file(res, target, type = "application/octet-stream", download, cache, req) {
   const { size } = await fs.stat(target);
   const headers = {
@@ -179,7 +197,7 @@ async function handle(req, res, publicOnly = false) {
   }
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
-  if (!acceptsOrigin(req, !!socketPath))
+  if (route !== "/api/mcp" && !acceptsOrigin(req, !!socketPath))
     return json(res, 403, { error: "跨站请求被拒绝" });
   if (route === "/health" && req.method === "GET") {
     if (socketPath && !(process.env.NOTESPACE_HEALTH_TOKEN && req.headers["x-notespace-health"] === process.env.NOTESPACE_HEALTH_TOKEN))
@@ -195,8 +213,13 @@ async function handle(req, res, publicOnly = false) {
   }
   if (isPublicShareRoute(route) && req.method !== "GET" && req.method !== "HEAD")
     return json(res, 405, { error: "分享接口仅允许只读访问" });
-  const { uid, root, notes, meta, trash, assets, database, config, resources, save, shareSecrets } =
+  // MCP 预检不依赖工作空间与用户身份，必须在解析 workspace 之前返回。
+  if (route === "/api/mcp" && req.method === "OPTIONS")
+    return mcpPreflight(res);
+  const { uid, root, notes, meta, trash, assets, database, config, resources, save, shareSecrets, aiSecrets } =
     await workspaces.forRequest(req, route);
+  if (route === "/api/mcp")
+    return handleMcpHttp({ req, res, url, route, json, body, limited, database, resources });
   if (route === "/api/status") {
     // gateway 模式首次访问：自动确保当前 uid 的 workspace 有哨兵用户
     if (socketPath) database.ensureGatewayUser(uid);
@@ -204,7 +227,7 @@ async function handle(req, res, publicOnly = false) {
       initialized: !!database.getUser(),
       registrationOpen: socketPath ? false : !database.getUser(),
       apiVersion: 4,
-      capabilities: ["account-reading-password", "nas-user-isolation", "gateway-auto-identity"],
+      capabilities: ["account-reading-password", "nas-user-isolation", "gateway-auto-identity", "note-references", "ai-providers", "ai-agent", "knowledge-base", "mcp-server", "mcp-client"],
       ...(socketPath ? { nasUserId: uid } : {}),
     });
   }
@@ -315,6 +338,50 @@ async function handle(req, res, publicOnly = false) {
       }
     }
     if (!user) return json(res, 401, { error: "请先登录" });
+    // AI 路由自行读取请求体（含 SSE 聊天），必须在通用 body 读取之前处理。
+    if (
+      await handleAiHttp({
+        req,
+        res,
+        url,
+        route,
+        token,
+        user,
+        database,
+        resources,
+        config,
+        save,
+        json,
+        body,
+        limited,
+        basePath,
+        aiSecrets,
+      })
+    )
+      return;
+    if (
+      await handleKbHttp({
+        req,
+        res,
+        url,
+        route,
+        token,
+        user,
+        uid,
+        workspaces,
+        root,
+        aiSecrets,
+        database,
+        resources,
+        config,
+        save,
+        json,
+        body,
+        limited,
+        basePath,
+      })
+    )
+      return;
     if (route === "/api/shares" && req.method === "GET") {
       const access = resources.access(token);
       return json(res, 200, {
@@ -372,6 +439,33 @@ async function handle(req, res, publicOnly = false) {
         ...resources.access(token).describe(key),
       });
     }
+    if (route === "/api/references" && req.method === "GET") {
+      // resources.check 同时校验来源路径权限，加锁笔记按现有 access 返回 423。
+      const { key } = await resources.check(
+        url.searchParams.get("note"),
+        token,
+        { note: true },
+      );
+      const noteId = database.noteId(key);
+      const access = resources.access(token);
+      const visible = (targetPath) => !targetPath || access.canRead(targetPath);
+      const references = database.referenceList(noteId);
+      const targets = database.referenceTargets(
+        references.map((item) => item.toNoteId),
+      );
+      return json(res, 200, {
+        note: { id: noteId, path: key, title: noteTitleOf(key) },
+        references: references.map((item) => ({
+          ...item,
+          target: sanitizeReferenceTarget(targets[item.toNoteId] || null, access),
+        })),
+        backlinks: database.backlinks(noteId).map((item) =>
+          item.fromNotePath && !visible(item.fromNotePath)
+            ? { ...item, fromNotePath: null, fromTitle: null, locked: true }
+            : item,
+        ),
+      });
+    }
     if (route === "/api/versions" && req.method === "GET")
       return json(res, 200, {
         versions: await resources.versions(url.searchParams.get("path"), token),
@@ -404,6 +498,34 @@ async function handle(req, res, publicOnly = false) {
       name: decodeURIComponent(req.headers["x-notespace-filename"] || ""),
       path: decodeURIComponent(req.headers["x-notespace-path"] || ""),
     } : await body(req);
+    if (route === "/api/references/check" && req.method === "POST") {
+      if (!Array.isArray(b.items) || b.items.length > 1000)
+        throw Error("无效的引用检查请求");
+      const ids = [];
+      for (const item of b.items) {
+        if (!item || typeof item.toId !== "string" || !item.toId || item.toId.length > 128)
+          throw Error("无效的引用目标");
+        ids.push(item.toId);
+      }
+      const targets = database.referenceTargets(ids);
+      const access = resources.access(token);
+      return json(res, 200, {
+        items: b.items.map(({ toId }) => {
+          const target = sanitizeReferenceTarget(
+            targets[toId] || { id: toId, path: null, exists: false, title: null },
+            access,
+          );
+          return {
+            toId,
+            exists: target.exists,
+            path: target.path,
+            title: target.title,
+            ...(target.replacedBy ? { replacedBy: target.replacedBy } : {}),
+            ...(target.locked ? { locked: true } : {}),
+          };
+        }),
+      });
+    }
     if (route === "/api/account/access-password" && req.method === "POST") {
       const existing = database.getAccessPassword(user.id);
       if (existing) {
@@ -625,6 +747,11 @@ async function handle(req, res, publicOnly = false) {
       // SQLite online backup includes committed WAL data in a consistent database snapshot.
       await database.backupTo(path.join(to, ".notespace", "notespace.sqlite"));
       await fs.copyFile(shareSecrets.file, path.join(to, ".notespace", "share-password.key"));
+      try {
+        await fs.copyFile(aiSecrets.file, path.join(to, ".notespace", "ai-secrets.key"));
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
       return json(res, 200, { path: to });
     } else if (!(route === "/api/folder" && req.method === "POST"))
       return json(res, 404, { error: "接口不存在" });
@@ -700,6 +827,13 @@ function createServer(publicOnly = false) {
           });
         else res.end();
       });
+  // SSE 聊天不能被全局串行队列阻塞，其余请求继续排队。
+  const chatPath = basePath ? basePath + "/api/ai/chat" : "/api/ai/chat";
+  const pathname = new URL(req.url, "http://localhost").pathname;
+  if (req.method === "POST" && pathname === chatPath) {
+    run();
+    return;
+  }
   queue = queue.then(run, run);
   });
 }

@@ -764,81 +764,81 @@ function removeRelationship(item) {
 								</div>
 							</template>
 							<template v-if="!onlySections">
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">填充</span>
-								<div class="ns-canvas-panel-field">
-									<input type="color" class="ns-canvas-panel-color" :value="colorValue('fill', '#ffffff')" title="填充色" @input="patchStyle('fill', $event.target.value)" />
-									<span v-if="styleMixed('fill')" class="ns-canvas-panel-mixed">多个值</span>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">填充</span>
+									<div class="ns-canvas-panel-field">
+										<input type="color" class="ns-canvas-panel-color" :value="colorValue('fill', '#ffffff')" title="填充色" @input="patchStyle('fill', $event.target.value)" />
+										<span v-if="styleMixed('fill')" class="ns-canvas-panel-mixed">多个值</span>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-swatches">
-								<button v-for="color in FILL_COLORS" :key="'fill-' + color" type="button" class="ns-canvas-swatch" :style="{ background: color }" :title="color" @click="patchStyle('fill', color)"></button>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">描边</span>
-								<div class="ns-canvas-panel-field">
-									<input type="color" class="ns-canvas-panel-color" :value="colorValue('stroke', '#c9d1cc')" title="描边颜色" @input="patchStyle('stroke', $event.target.value)" />
-									<span v-if="styleMixed('stroke')" class="ns-canvas-panel-mixed">多个值</span>
+								<div class="ns-canvas-swatches">
+									<button v-for="color in FILL_COLORS" :key="'fill-' + color" type="button" class="ns-canvas-swatch" :style="{ background: color }" :title="color" @click="patchStyle('fill', color)"></button>
 								</div>
-							</div>
-							<div class="ns-canvas-swatches">
-								<button v-for="color in STROKE_COLORS" :key="'stroke-' + color" type="button" class="ns-canvas-swatch" :style="{ background: color }" :title="color" @click="patchStyle('stroke', color)"></button>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">线宽</span>
-								<div class="ns-canvas-panel-field">
-									<input class="ns-canvas-panel-number" type="number" min="0" max="8" step="0.5" :value="styleMixed('strokeWidth') ? '' : numberValue('strokeWidth', 1.5)" placeholder="多个值" @change="setStyleNumber('strokeWidth', $event, 0, 8)" />
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">描边</span>
+									<div class="ns-canvas-panel-field">
+										<input type="color" class="ns-canvas-panel-color" :value="colorValue('stroke', '#c9d1cc')" title="描边颜色" @input="patchStyle('stroke', $event.target.value)" />
+										<span v-if="styleMixed('stroke')" class="ns-canvas-panel-mixed">多个值</span>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">线型</span>
-								<div class="ns-canvas-panel-field">
-									<select class="ns-canvas-panel-select" :value="styleMixed('strokeStyle') ? '__mixed__' : styleValue('strokeStyle', 'solid')" @change="patchStyle('strokeStyle', $event.target.value)">
-										<option v-if="styleMixed('strokeStyle')" value="__mixed__" disabled>多个值</option>
-										<option v-for="item in STROKE_STYLES" :key="item.id" :value="item.id">{{ item.label }}</option>
-									</select>
+								<div class="ns-canvas-swatches">
+									<button v-for="color in STROKE_COLORS" :key="'stroke-' + color" type="button" class="ns-canvas-swatch" :style="{ background: color }" :title="color" @click="patchStyle('stroke', color)"></button>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">圆角</span>
-								<div class="ns-canvas-panel-field">
-									<input class="ns-canvas-panel-number" type="number" min="0" max="40" :value="styleMixed('radius') ? '' : numberValue('radius', 8)" placeholder="多个值" @change="setStyleNumber('radius', $event, 0, 40)" />
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">线宽</span>
+									<div class="ns-canvas-panel-field">
+										<input class="ns-canvas-panel-number" type="number" min="0" max="8" step="0.5" :value="styleMixed('strokeWidth') ? '' : numberValue('strokeWidth', 1.5)" placeholder="多个值" @change="setStyleNumber('strokeWidth', $event, 0, 8)" />
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">透明度</span>
-								<div class="ns-canvas-panel-field">
-									<input class="ns-canvas-panel-range" type="range" min="0" max="100" step="1" :value="opacityPercent" title="不透明度" @input="setOpacity" />
-									<span class="ns-canvas-panel-value">{{ styleMixed("opacity") ? "多个值" : opacityPercent + "%" }}</span>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">线型</span>
+									<div class="ns-canvas-panel-field">
+										<select class="ns-canvas-panel-select" :value="styleMixed('strokeStyle') ? '__mixed__' : styleValue('strokeStyle', 'solid')" @change="patchStyle('strokeStyle', $event.target.value)">
+											<option v-if="styleMixed('strokeStyle')" value="__mixed__" disabled>多个值</option>
+											<option v-for="item in STROKE_STYLES" :key="item.id" :value="item.id">{{ item.label }}</option>
+										</select>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">阴影</span>
-								<div class="ns-canvas-panel-field">
-									<el-switch size="small" :model-value="Boolean(styleValue('shadow', false))" @change="patchStyle('shadow', $event)" />
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">圆角</span>
+									<div class="ns-canvas-panel-field">
+										<input class="ns-canvas-panel-number" type="number" min="0" max="40" :value="styleMixed('radius') ? '' : numberValue('radius', 8)" placeholder="多个值" @change="setStyleNumber('radius', $event, 0, 40)" />
+									</div>
 								</div>
-							</div>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">透明度</span>
+									<div class="ns-canvas-panel-field">
+										<input class="ns-canvas-panel-range" type="range" min="0" max="100" step="1" :value="opacityPercent" title="不透明度" @input="setOpacity" />
+										<span class="ns-canvas-panel-value">{{ styleMixed("opacity") ? "多个值" : opacityPercent + "%" }}</span>
+									</div>
+								</div>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">阴影</span>
+									<div class="ns-canvas-panel-field">
+										<el-switch size="small" :model-value="Boolean(styleValue('shadow', false))" @change="patchStyle('shadow', $event)" />
+									</div>
+								</div>
 							</template>
 							<template v-if="onlySections">
-							<p class="ns-canvas-panel-section">分区</p>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">名称</span>
-								<div class="ns-canvas-panel-field">
-									<input class="ns-canvas-panel-input" :value="nodeAttrMixed('text') ? '' : nodeAttr('text', '')" :placeholder="nodeAttrMixed('text') ? '多个值' : '分区名称'" @change="setNodeText" />
+								<p class="ns-canvas-panel-section">分区</p>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">名称</span>
+									<div class="ns-canvas-panel-field">
+										<input class="ns-canvas-panel-input" :value="nodeAttrMixed('text') ? '' : nodeAttr('text', '')" :placeholder="nodeAttrMixed('text') ? '多个值' : '分区名称'" @change="setNodeText" />
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">背景色</span>
-								<div class="ns-canvas-panel-field">
-									<input type="color" class="ns-canvas-panel-color" :value="colorValue('fill', '#eef3ff')" title="背景色" @input="patchStyle('fill', $event.target.value)" />
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">背景色</span>
+									<div class="ns-canvas-panel-field">
+										<input type="color" class="ns-canvas-panel-color" :value="colorValue('fill', '#eef3ff')" title="背景色" @input="patchStyle('fill', $event.target.value)" />
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">边框色</span>
-								<div class="ns-canvas-panel-field">
-									<input type="color" class="ns-canvas-panel-color" :value="colorValue('stroke', '#a9bde0')" title="边框色" @input="patchStyle('stroke', $event.target.value)" />
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">边框色</span>
+									<div class="ns-canvas-panel-field">
+										<input type="color" class="ns-canvas-panel-color" :value="colorValue('stroke', '#a9bde0')" title="边框色" @input="patchStyle('stroke', $event.target.value)" />
+									</div>
 								</div>
-							</div>
 							</template>
 							<p v-if="onlyLanes" class="ns-canvas-panel-section">泳道</p>
 							<div v-if="onlyLanes" class="ns-canvas-panel-row">
@@ -856,64 +856,64 @@ function removeRelationship(item) {
 								</div>
 							</div>
 							<template v-if="!onlySections">
-							<p class="ns-canvas-panel-section">文字</p>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">文字色</span>
-								<div class="ns-canvas-panel-field">
-									<input type="color" class="ns-canvas-panel-color" :value="colorValue('color', '#1f2329')" title="文字颜色" @input="patchStyle('color', $event.target.value)" />
-									<span v-if="styleMixed('color')" class="ns-canvas-panel-mixed">多个值</span>
+								<p class="ns-canvas-panel-section">文字</p>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">文字色</span>
+									<div class="ns-canvas-panel-field">
+										<input type="color" class="ns-canvas-panel-color" :value="colorValue('color', '#1f2329')" title="文字颜色" @input="patchStyle('color', $event.target.value)" />
+										<span v-if="styleMixed('color')" class="ns-canvas-panel-mixed">多个值</span>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">字号</span>
-								<div class="ns-canvas-panel-field">
-									<input class="ns-canvas-panel-number" type="number" min="10" max="48" :value="styleMixed('fontSize') ? '' : numberValue('fontSize', 14)" placeholder="多个值" @change="setStyleNumber('fontSize', $event, 10, 48)" />
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">字号</span>
+									<div class="ns-canvas-panel-field">
+										<input class="ns-canvas-panel-number" type="number" min="10" max="48" :value="styleMixed('fontSize') ? '' : numberValue('fontSize', 14)" placeholder="多个值" @change="setStyleNumber('fontSize', $event, 10, 48)" />
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">行高</span>
-								<div class="ns-canvas-panel-field">
-									<input class="ns-canvas-panel-number" type="number" min="1" max="3" step="0.1" :value="styleMixed('lineHeight') ? '' : numberValue('lineHeight', 1.4)" placeholder="多个值" @change="setLineHeight" />
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">行高</span>
+									<div class="ns-canvas-panel-field">
+										<input class="ns-canvas-panel-number" type="number" min="1" max="3" step="0.1" :value="styleMixed('lineHeight') ? '' : numberValue('lineHeight', 1.4)" placeholder="多个值" @change="setLineHeight" />
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">高亮</span>
-								<div class="ns-canvas-panel-field">
-									<input type="color" class="ns-canvas-panel-color" :value="colorValue('highlight', '#ffe58f')" title="文字高亮" @input="patchStyle('highlight', $event.target.value)" />
-									<button type="button" class="ns-canvas-panel-action" title="清除高亮" @click="patchStyle('highlight', '')">无</button>
-									<span v-if="styleMixed('highlight')" class="ns-canvas-panel-mixed">多个值</span>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">高亮</span>
+									<div class="ns-canvas-panel-field">
+										<input type="color" class="ns-canvas-panel-color" :value="colorValue('highlight', '#ffe58f')" title="文字高亮" @input="patchStyle('highlight', $event.target.value)" />
+										<button type="button" class="ns-canvas-panel-action" title="清除高亮" @click="patchStyle('highlight', '')">无</button>
+										<span v-if="styleMixed('highlight')" class="ns-canvas-panel-mixed">多个值</span>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">字形</span>
-								<div class="ns-canvas-panel-field">
-									<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text" :class="{ active: numberValue('fontWeight', 400) >= 600 }" title="加粗" @click="patchStyle('fontWeight', numberValue('fontWeight', 400) >= 600 ? 400 : 600)">B</button>
-									<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text ns-canvas-italic" :class="{ active: styleValue('fontStyle', 'normal') === 'italic' }" title="斜体" @click="patchStyle('fontStyle', styleValue('fontStyle', 'normal') === 'italic' ? 'normal' : 'italic')">I</button>
-									<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('underline', false)) }" title="下划线" v-html="ALIGN_ICONS.underline" @click="toggleStyleFlag('underline')"></button>
-									<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('strikethrough', false)) }" title="删除线" v-html="ALIGN_ICONS.strikethrough" @click="toggleStyleFlag('strikethrough')"></button>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">字形</span>
+									<div class="ns-canvas-panel-field">
+										<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text" :class="{ active: numberValue('fontWeight', 400) >= 600 }" title="加粗" @click="patchStyle('fontWeight', numberValue('fontWeight', 400) >= 600 ? 400 : 600)">B</button>
+										<button type="button" class="ns-canvas-toggle ns-canvas-toggle-text ns-canvas-italic" :class="{ active: styleValue('fontStyle', 'normal') === 'italic' }" title="斜体" @click="patchStyle('fontStyle', styleValue('fontStyle', 'normal') === 'italic' ? 'normal' : 'italic')">I</button>
+										<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('underline', false)) }" title="下划线" v-html="ALIGN_ICONS.underline" @click="toggleStyleFlag('underline')"></button>
+										<button type="button" class="ns-canvas-toggle" :class="{ active: Boolean(styleValue('strikethrough', false)) }" title="删除线" v-html="ALIGN_ICONS.strikethrough" @click="toggleStyleFlag('strikethrough')"></button>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">字体</span>
-								<div class="ns-canvas-panel-field">
-									<select class="ns-canvas-panel-select" :value="styleMixed('fontFamily') ? '__mixed__' : styleValue('fontFamily', '')" @change="setFontFamily">
-										<option v-if="styleMixed('fontFamily')" value="__mixed__" disabled>多个值</option>
-										<option v-for="item in FONT_FAMILIES" :key="item.id" :value="item.id">{{ item.label }}</option>
-									</select>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">字体</span>
+									<div class="ns-canvas-panel-field">
+										<select class="ns-canvas-panel-select" :value="styleMixed('fontFamily') ? '__mixed__' : styleValue('fontFamily', '')" @change="setFontFamily">
+											<option v-if="styleMixed('fontFamily')" value="__mixed__" disabled>多个值</option>
+											<option v-for="item in FONT_FAMILIES" :key="item.id" :value="item.id">{{ item.label }}</option>
+										</select>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">水平</span>
-								<div class="ns-canvas-panel-field">
-									<button v-for="align in ['left', 'center', 'right']" :key="align" type="button" class="ns-canvas-toggle" :class="{ active: styleValue('align', 'center') === align }" :title="align === 'left' ? '左对齐' : align === 'center' ? '居中' : '右对齐'" v-html="ALIGN_ICONS[align]" @click="patchStyle('align', align)"></button>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">水平</span>
+									<div class="ns-canvas-panel-field">
+										<button v-for="align in ['left', 'center', 'right']" :key="align" type="button" class="ns-canvas-toggle" :class="{ active: styleValue('align', 'center') === align }" :title="align === 'left' ? '左对齐' : align === 'center' ? '居中' : '右对齐'" v-html="ALIGN_ICONS[align]" @click="patchStyle('align', align)"></button>
+									</div>
 								</div>
-							</div>
-							<div class="ns-canvas-panel-row">
-								<span class="ns-canvas-panel-label">垂直</span>
-								<div class="ns-canvas-panel-field">
-									<button v-for="align in ['top', 'middle', 'bottom']" :key="align" type="button" class="ns-canvas-toggle" :class="{ active: styleValue('valign', 'middle') === align }" :title="align === 'top' ? '顶端对齐' : align === 'middle' ? '垂直居中' : '底端对齐'" v-html="ALIGN_ICONS[align]" @click="patchStyle('valign', align)"></button>
+								<div class="ns-canvas-panel-row">
+									<span class="ns-canvas-panel-label">垂直</span>
+									<div class="ns-canvas-panel-field">
+										<button v-for="align in ['top', 'middle', 'bottom']" :key="align" type="button" class="ns-canvas-toggle" :class="{ active: styleValue('valign', 'middle') === align }" :title="align === 'top' ? '顶端对齐' : align === 'middle' ? '垂直居中' : '底端对齐'" v-html="ALIGN_ICONS[align]" @click="patchStyle('valign', align)"></button>
+									</div>
 								</div>
-							</div>
 							</template>
 							<p class="ns-canvas-panel-section">对象</p>
 							<div v-if="!onlySections" class="ns-canvas-panel-row">

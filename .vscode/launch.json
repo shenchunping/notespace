@@ -5,17 +5,17 @@
       "name": "dev: 全栈一键（npm run dev）",
       "type": "node",
       "request": "launch",
-      "runtimeExecutable": "npm",
+      "program": "${workspaceFolder}/scripts/dev.mjs",
       "runtimeVersion": "22",
-      "runtimeArgs": ["run", "dev"],
       "cwd": "${workspaceFolder}",
+      "env": {
+        "NO_COLOR": "1",
+        "FORCE_COLOR": "0",
+        "NOTESPACE_OPEN_BROWSER": "1",
+        "PATH": "/Users/shenchunping/.nvm/versions/node/v22.18.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      },
       "console": "integratedTerminal",
-      "skipFiles": ["<node_internals>/**"],
-      "serverReadyAction": {
-        "pattern": "Local:\\s+(https?://\\S+)",
-        "uriFormat": "%s",
-        "action": "openExternally"
-      }
+      "skipFiles": ["<node_internals>/**"]
     },
     {
       "name": "dev: 后端 Node 调试",

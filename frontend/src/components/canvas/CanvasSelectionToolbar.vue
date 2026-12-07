@@ -56,14 +56,7 @@ function onClick(item) {
 
 <template>
 	<div v-if="items.length" class="ns-canvas-selection-toolbar" :style="{ left: left + 'px', top: top + 'px' }" role="toolbar" aria-label="选中对象操作" @pointerdown.stop @click.stop>
-		<template v-for="item in items" :key="item.id">
-			<span v-if="item.divided" class="ns-canvas-selection-divider">
-			</span>
-			<button type="button" class="ns-canvas-selection-btn" :disabled="item.disabled" :title="item.label" :aria-label="item.label" @click="onClick(item)">
-				<component v-if="item.icon" :is="item.icon" :size="17" :stroke-width="1.8" />
-				<span v-else class="ns-canvas-selection-markup" v-html="item.markup"></span>
-			</button>
-		</template>
+		<template v-for="item in items" :key="item.id"><span v-if="item.divided" class="ns-canvas-selection-divider"></span> <button type="button" class="ns-canvas-selection-btn" :disabled="item.disabled" :title="item.label" :aria-label="item.label" @click="onClick(item)"><component v-if="item.icon" :is="item.icon" :size="17" :stroke-width="1.8" /> <span v-else class="ns-canvas-selection-markup" v-html="item.markup"></span></button></template>
 	</div>
 </template>
 

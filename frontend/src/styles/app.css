@@ -108,6 +108,24 @@ p {
   height: 39px;
   justify-content: flex-start !important;
 }
+.note-create-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.note-create-row .new-note-button {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.import-note-button {
+  flex: 0 0 auto;
+  height: 39px;
+  padding: 0 12px;
+}
+.markdown-import-input {
+  display: none;
+}
 .new-note-button > span {
   display: flex;
   width: 100%;
@@ -2399,6 +2417,9 @@ html.dark .focus-exit .el-button {
   .sidebar .new-note-button {
     height: 42px;
   }
+  .import-note-button {
+    height: 42px;
+  }
   .mobile-login-brand {
     margin-bottom: 30px;
   }
@@ -2968,6 +2989,56 @@ html.dark .focus-exit .el-button {
   flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 24px;
+}
+.ai-settings-dialog .el-dialog__body {
+  max-height: 74vh;
+  overflow-y: auto;
+}
+.ai-settings-dialog .el-tabs__content {
+  overflow: visible;
+}
+.ai-settings-muted {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+.ai-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+.kb-panel {
+  min-width: 0;
+}
+.ai-assistant-drawer .el-drawer__body {
+  padding: 0;
+  overflow: hidden;
+}
+.ai-assistant-drawer .ai-assistant-panel {
+  height: 100%;
+}
+.ai-action-dialog .el-dialog__body {
+  padding-top: 8px;
+}
+.ai-settings-entry {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.kb-panel-layout {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 800px) {
+  .ai-settings-dialog .el-dialog__body {
+    max-height: 78vh;
+  }
+  .ai-settings-grid,
+  .kb-panel-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 html.dark {
   color: #dce5df;
@@ -3779,5 +3850,27 @@ html.dark .ns-status-option:hover {
   .ns-print-body table,
   .ns-print-body pre {
     break-after: avoid;
+  }
+}
+
+/* 笔记引用定位后的短暂高亮，2.2s 后由 note-reference.js 移除类名。 */
+.ns-reference-flash {
+  border-radius: 6px;
+  outline: 2px solid rgba(55, 125, 100, 0.55);
+  outline-offset: 3px;
+  animation: ns-reference-flash-pulse 2.2s ease-out forwards;
+}
+html.dark .ns-reference-flash {
+  outline-color: rgba(115, 164, 143, 0.7);
+}
+@keyframes ns-reference-flash-pulse {
+  0% {
+    background-color: rgba(255, 214, 102, 0.55);
+  }
+  55% {
+    background-color: rgba(255, 214, 102, 0.22);
+  }
+  100% {
+    background-color: transparent;
   }
 }

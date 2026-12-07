@@ -26,9 +26,37 @@ const children = [
   spawn(
     process.execPath,
     ["node_modules/vite/bin/vite.js", "--config", "frontend/vite.config.js"],
-    { stdio: "inherit" },
+    { stdio: ["inherit", "pipe", "pipe"] },
   ),
 ];
+
+let opened = false;
+let viteOutput = "";
+function openBrowser(url) {
+  const command =
+    process.platform === "darwin"
+      ? "open"
+      : process.platform === "win32"
+        ? "cmd"
+        : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  const child = spawn(command, args, { detached: true, stdio: "ignore" });
+  child.unref();
+}
+function watchViteOutput(chunk, target) {
+  target.write(chunk);
+  viteOutput += chunk.toString();
+  // Vite 输出可能带 ANSI 颜色，先去掉控制码再匹配实际监听地址。
+  const clean = viteOutput.replace(/\x1b\[[0-9;]*m/g, "");
+  const match = /Local:\s+(https?:\/\/\S+)/.exec(clean);
+  if (!match || opened) return;
+  opened = true;
+  const url = match[1];
+  console.log(`\nNoteSpace 开发地址：${url}\n`);
+  if (process.env.NOTESPACE_OPEN_BROWSER === "1") openBrowser(url);
+}
+children[1].stdout.on("data", (chunk) => watchViteOutput(chunk, process.stdout));
+children[1].stderr.on("data", (chunk) => watchViteOutput(chunk, process.stderr));
 for (const child of children)
   child.on("exit", (code) => {
     children.forEach((c) => c.kill());

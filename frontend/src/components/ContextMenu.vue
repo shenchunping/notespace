@@ -130,25 +130,15 @@ onBeforeUnmount(() => {
 				<div v-if="item.divided" class="resource-context-divider" role="separator">
 				</div>
 				<div v-if="item.header" class="resource-context-header" role="presentation">{{ item.label }}</div>
-				<button v-else-if="item.children?.length" type="button" class="resource-context-item has-children" :class="{ danger: item.danger, favorited: item.favorited }" :disabled="item.disabled" :data-index="index" role="menuitem" aria-haspopup="menu" :aria-expanded="submenu?.index === index" @pointerenter="openSubmenu(item, index, $event)" @click="openSubmenu(item, index, $event, true)">
-					<el-icon v-if="item.icon"><component :is="item.icon" /></el-icon>
-					<span>{{ item.label }}</span>
-					<el-icon class="resource-context-arrow"><ArrowRight /></el-icon>
-				</button>
-				<button v-else type="button" class="resource-context-item" :class="{ danger: item.danger, favorited: item.favorited }" :disabled="item.disabled" :data-index="index" role="menuitem" @pointerenter="closeSubmenu(false)" @click="emit('select', item.command)">
-					<el-icon v-if="item.icon"><component :is="item.icon" /></el-icon>
-					<span>{{ item.label }}</span>
-				</button>
+				<button v-else-if="item.children?.length" type="button" class="resource-context-item has-children" :class="{ danger: item.danger, favorited: item.favorited }" :disabled="item.disabled" :data-index="index" role="menuitem" aria-haspopup="menu" :aria-expanded="submenu?.index === index" @pointerenter="openSubmenu(item, index, $event)" @click="openSubmenu(item, index, $event, true)"><el-icon v-if="item.icon"><component :is="item.icon" /></el-icon> <span>{{ item.label }}</span> <el-icon class="resource-context-arrow"><ArrowRight /></el-icon></button>
+				<button v-else type="button" class="resource-context-item" :class="{ danger: item.danger, favorited: item.favorited }" :disabled="item.disabled" :data-index="index" role="menuitem" @pointerenter="closeSubmenu(false)" @click="emit('select', item.command)"><el-icon v-if="item.icon"><component :is="item.icon" /></el-icon> <span>{{ item.label }}</span></button>
 			</template>
 			<div v-if="submenu" ref="submenuEl" class="resource-context-menu resource-context-submenu" :style="submenuStyle" role="menu" :aria-label="submenu.label" @contextmenu.prevent>
 				<template v-for="(child, childIndex) in submenu.items" :key="child.command || childIndex">
 					<div v-if="child.divided" class="resource-context-divider" role="separator">
 					</div>
 					<div v-if="child.header" class="resource-context-header" role="presentation">{{ child.label }}</div>
-					<button v-else type="button" class="resource-context-item" :class="{ danger: child.danger }" :disabled="child.disabled" role="menuitem" @click="selectChild(child)">
-						<el-icon v-if="child.icon"><component :is="child.icon" /></el-icon>
-						<span>{{ child.label }}</span>
-					</button>
+					<button v-else type="button" class="resource-context-item" :class="{ danger: child.danger }" :disabled="child.disabled" role="menuitem" @click="selectChild(child)"><el-icon v-if="child.icon"><component :is="child.icon" /></el-icon> <span>{{ child.label }}</span></button>
 				</template>
 			</div>
 		</div>

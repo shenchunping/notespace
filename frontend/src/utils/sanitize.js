@@ -85,7 +85,8 @@ export function sanitizeMarkdown(html) {
     // icons without allowing event handlers or bypassing href/src validation.
     ADD_URI_SAFE_ATTR: ["d", "viewBox", "points", "transform"],
     // Authorized share attachments are rendered through local object URLs.
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|blob:https?:|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+    // #notespace-note/ 是站内笔记引用（hash 链接默认放行），旧 notespace://note/ 继续兼容。
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|blob:https?:|notespace:\/\/note\/|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
   });
 }
 

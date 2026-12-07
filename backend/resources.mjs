@@ -33,11 +33,23 @@ export class NoteResources {
     return canonicalNotePath(this.notes, value, options);
   }
   async indexAll() {
-    for (const entry of await scan(this.notes, "", {
+    const entries = await scan(this.notes, "", {
       createdAt: (key, observed) => this.database.noteCreated(key, observed),
-    }))
-      if (entry.type === "note")
+    });
+    const notePaths = entries
+      .filter((entry) => entry.type === "note")
+      .map((entry) => entry.path);
+    const ids = this.database.ensureNoteIds(notePaths);
+    for (const entry of entries)
+      if (entry.type === "note") {
         this.database.indexReferences(entry.path, entry.content);
+        this.database.indexNoteReferences(
+          ids.get(entry.path),
+          entry.path,
+          entry.content,
+        );
+      }
+    this.database.pruneNoteIds(notePaths);
   }
   async state(token) {
     const access = this.access(token),
@@ -47,8 +59,17 @@ export class NoteResources {
       }),
       visible = new Set(entries.map((entry) => entry.path));
     for (const entry of entries)
-      if (entry.type === "note" && !entry.locked)
-        this.database.indexReferences(entry.path, entry.content);
+      if (entry.type === "note") {
+        entry.id = this.database.noteId(entry.path);
+        if (!entry.locked) {
+          this.database.indexReferences(entry.path, entry.content);
+          this.database.indexNoteReferences(
+            entry.id,
+            entry.path,
+            entry.content,
+          );
+        }
+      }
     return {
       entries,
       favorites: this.config.favorites.filter((key) => visible.has(key)),
@@ -78,6 +99,7 @@ export class NoteResources {
   async getNote(raw, token) {
     const { key, stat } = await this.check(raw, token, { note: true });
     return {
+      id: this.database.noteId(key),
       path: key,
       type: "note",
       title: titleOf(key),
@@ -121,6 +143,8 @@ export class NoteResources {
     if (!from.endsWith(".md")) throw problem("笔记必须使用 .md 扩展名");
     const access = this.access(token);
     access.require(from);
+    // 重命名时先保留来源笔记的稳定 ID，moveResources 会同步 note_ids 路径。
+    let noteId = this.database.noteId(from);
     const source = await safePath(this.notes, from);
     let sourceReal = null;
     try {
@@ -196,7 +220,9 @@ export class NoteResources {
     }
     if (old === null)
       this.database.addVersion(to, body.content, "初始内容", { force: true });
+    noteId = this.database.noteId(to);
     this.database.indexReferences(to, body.content);
+    this.database.indexNoteReferences(noteId, to, body.content);
     return {
       path: to,
       title: titleOf(to),
